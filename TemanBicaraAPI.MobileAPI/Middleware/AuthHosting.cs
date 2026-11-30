@@ -10,7 +10,7 @@ public static class AuthHosting
     public static void UseAuthErrors(this WebApplication app) => app.UseExceptionHandler(handler => handler.Run(async context =>
     {
         var exception = context.Features.Get<IExceptionHandlerFeature>()?.Error;
-        if (exception is AuthProblem problem)
+        if (exception is ApiProblem problem)
         {
             context.Response.StatusCode = problem.Status;
             if (problem.Error.ResendAfter is { } wait) context.Response.Headers.RetryAfter = wait.ToString();
