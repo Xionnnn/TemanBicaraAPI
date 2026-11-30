@@ -1,8 +1,9 @@
 # Class endpoints
 
 Implemented November 30, 2026. These endpoints use the existing class and
-membership tables. No schema migration is required. The frontend class screens
-still use previews; this change adds backend behavior only.
+membership tables. No schema migration is required. The sibling frontend now calls
+all five endpoints from its teacher and student class screens. Join codes, class
+deletion, and reports remain unavailable in those account-backed flows.
 
 All requests require `Authorization: Bearer <credential>` from the existing
 authentication flow. The server derives the caller UUID and current role from
@@ -132,5 +133,7 @@ These checks do not verify the shared Supabase deployment or Android integration
 Class deletion needs a decision on deleting the class versus unlinking one teacher.
 Join codes need expiry, renewal, and storage rules. Reports need an agreed counting
 metric and time/membership scope. Synchronization needs ID mapping, batch validation,
-acknowledgment, and conflict/retry contracts. These endpoints are not implemented.
+acknowledgment, and conflict/retry contracts. These operations now have
+[prepared route/handler scaffolds](PendingEndpoints.md) returning `501 contract_pending`;
+their business behavior is not implemented and they perform no mutations.
 The frontend academic-year field remains unresolved.

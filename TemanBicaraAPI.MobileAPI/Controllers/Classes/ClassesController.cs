@@ -1,9 +1,12 @@
 using System.Security.Claims;
+using System.Text.Json;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using TemanBicaraAPI.Contracts.DTOs.Classes;
 using TemanBicaraAPI.Contracts.RequestModels.Classes;
+using TemanBicaraAPI.Contracts.ResponseModels.Common;
 
 namespace TemanBicaraAPI.MobileAPI.Controllers.Classes;
 
@@ -43,4 +46,33 @@ public sealed class ClassesController(IMediator mediator) : ControllerBase
         await mediator.Send(new LeaveClassRequest(CurrentUserId, classId), ct);
         return NoContent();
     }
+
+    [HttpDelete("classes/{classId:long}")]
+    [Authorize(Roles = "Teacher")]
+    [ProducesResponseType(typeof(ApiError), StatusCodes.Status501NotImplemented)]
+    public async Task<IActionResult> Delete(long classId, CancellationToken ct) =>
+        StatusCode(StatusCodes.Status501NotImplemented,
+            await mediator.Send(new DeleteClassRequest(CurrentUserId, classId), ct));
+
+    [HttpPost("classes/{classId:long}/join-code")]
+    [Authorize(Roles = "Teacher")]
+    [ProducesResponseType(typeof(ApiError), StatusCodes.Status501NotImplemented)]
+    public async Task<IActionResult> CreateJoinCode(long classId, CancellationToken ct) =>
+        StatusCode(StatusCodes.Status501NotImplemented,
+            await mediator.Send(new CreateClassJoinCodeRequest(CurrentUserId, classId), ct));
+
+    [HttpPost("me/classes/join")]
+    [Authorize(Roles = "Student")]
+    [ProducesResponseType(typeof(ApiError), StatusCodes.Status501NotImplemented)]
+    public async Task<IActionResult> Join(
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] JsonElement? payload, CancellationToken ct) =>
+        StatusCode(StatusCodes.Status501NotImplemented,
+            await mediator.Send(new JoinClassRequest(CurrentUserId, payload), ct));
+
+    [HttpGet("classes/{classId:long}/activity-summary")]
+    [Authorize(Roles = "Teacher")]
+    [ProducesResponseType(typeof(ApiError), StatusCodes.Status501NotImplemented)]
+    public async Task<IActionResult> ActivitySummary(long classId, CancellationToken ct) =>
+        StatusCode(StatusCodes.Status501NotImplemented,
+            await mediator.Send(new GetClassActivitySummaryRequest(CurrentUserId, classId), ct));
 }
