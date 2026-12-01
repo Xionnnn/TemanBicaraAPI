@@ -53,16 +53,23 @@ hidden.ClassRoomsStudents.Add(new() { Studentid = otherStudent.Id });
 await db.SaveChangesAsync();
 db.ChangeTracker.Clear();
 
-var protector = new CredentialProtector(new EphemeralDataProtectionProvider(), TimeProvider.System);
+var clock = new ClassTestClock();
+var protector = new CredentialProtector(new EphemeralDataProtectionProvider(), clock);
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
 builder.Logging.ClearProviders();
 builder.WebHost.UseUrls("http://127.0.0.1:0");
 builder.Services.AddDbContext<TemanBicaraDbContext>(o => o.UseNpgsql(connection));
 builder.Services.AddSingleton(protector);
+builder.Services.AddSingleton<TimeProvider>(clock);
 builder.Services.AddScoped<CredentialAuthentication>();
 builder.Services.AddAuthentication(BearerHandler.SchemeName)
     .AddScheme<AuthenticationSchemeOptions, BearerHandler>(BearerHandler.SchemeName, _ => { });
 builder.Services.AddAuthorization();
+builder.Services.AddRateLimiter(options =>
+{
+    options.AddClassJoinPolicy();
+    options.OnRejected = ClassJoinRateLimiting.Reject;
+});
 builder.Services.AddOpenApi();
 builder.Services.AddControllers().AddApplicationPart(typeof(ClassesController).Assembly);
 builder.Services.AddMediatR(c => {
@@ -74,6 +81,7 @@ await using var app = builder.Build();
 app.UseAuthErrors();
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseRateLimiter();
 app.MapControllers();
 app.MapOpenApi();
 await app.StartAsync();
@@ -183,10 +191,15 @@ await Expect(HttpStatusCode.NotFound, await http.GetAsync($"/classes/{hidden.Id}
 await Expect(HttpStatusCode.NotFound, await http.GetAsync("/classes/9223372036854775807/students"), "Missing class roster");
 await Expect(HttpStatusCode.BadRequest, await http.GetAsync("/classes/0/students"), "Invalid class ID");
 db.ClassRoomsTeachers.Add(new ClassRoomsTeacher { ClassRoomsid = beta.Id, Teachersid = otherTeacher.Id });
-await db.SaveChangesAsync();
+try { await db.SaveChangesAsync(); throw new Exception("A second teacher was allowed for one class"); }
+catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException
+    { SqlState: "23505", ConstraintName: "class_rooms_teachers_one_teacher_per_class" })
+{
+    Check(true, "Single teacher uniqueness enforced");
+}
 db.ChangeTracker.Clear();
 As(otherTeacher);
-Check((await http.GetFromJsonAsync<ClassStudentDto[]>($"/classes/{beta.Id}/students"))!.Length == 0, "Second teacher access");
+await Expect(HttpStatusCode.NotFound, await http.GetAsync($"/classes/{beta.Id}/students"), "Second teacher has no class access");
 Console.WriteLine($"PASS: GET /classes/{{classId}}/students ({assertions - beforeStudents} HTTP/database assertions).");
 
 var beforeRemoval = assertions;
@@ -260,63 +273,10 @@ Check((await http.GetFromJsonAsync<ClassStudentDto[]>(rosterPath))!.Length == 0,
 Console.WriteLine($"PASS: DELETE /me/classes/{{classId}} ({assertions - beforeLeave} HTTP/database assertions).");
 Console.WriteLine($"PASS: {assertions} class endpoint assertions against isolated PostgreSQL.");
 
-var beforePendingDelete = assertions;
+assertions += await ClassJoinCodeChecks.Run(http, db, teacher, otherTeacher, student, As, clock);
+assertions += await JoinClassChecks.Run(http, db, teacher, otherTeacher, student, otherStudent, As, clock);
+assertions += await ClassActivityChecks.Run(http, db, teacher, otherTeacher, student, otherStudent, As, clock, () => PendingSnapshot(db));
 var beforeScaffolds = await PendingSnapshot(db);
-As(null);
-await Expect(HttpStatusCode.Unauthorized, await http.DeleteAsync($"/classes/{alpha.Id}"), "Anonymous delete scaffold");
-As(student);
-await Expect(HttpStatusCode.Forbidden, await http.DeleteAsync($"/classes/{alpha.Id}"), "Student delete scaffold");
-As(otherTeacher);
-await Expect(HttpStatusCode.NotFound, await http.DeleteAsync($"/classes/{alpha.Id}"), "Unrelated teacher delete scaffold");
-As(teacher);
-await Expect(HttpStatusCode.BadRequest, await http.DeleteAsync("/classes/0"), "Invalid scaffold class ID");
-await Pending(await http.DeleteAsync($"/classes/{alpha.Id}"), "Delete class scaffold");
-await Pending(await http.DeleteAsync($"/classes/{alpha.Id}"), "Repeated delete scaffold");
-Check(await PendingSnapshot(db) == beforeScaffolds, "Delete scaffold changed stored data");
-Console.WriteLine($"PASS: DELETE /classes/{{classId}} scaffold ({assertions - beforePendingDelete} assertions).");
-
-var beforeJoinCode = assertions;
-var codePath = $"/classes/{alpha.Id}/join-code";
-As(null);
-await Expect(HttpStatusCode.Unauthorized, await http.PostAsync(codePath, null), "Anonymous join-code scaffold");
-As(student);
-await Expect(HttpStatusCode.Forbidden, await http.PostAsync(codePath, null), "Student join-code scaffold");
-As(otherTeacher);
-await Expect(HttpStatusCode.NotFound, await http.PostAsync(codePath, null), "Unrelated teacher join-code scaffold");
-As(teacher);
-await Expect(HttpStatusCode.BadRequest, await http.PostAsync("/classes/0/join-code", null), "Invalid join-code class ID");
-await Pending(await http.PostAsync(codePath, null), "Join-code scaffold");
-await Pending(await http.PostAsync(codePath, null), "Repeated join-code scaffold");
-Check(await PendingSnapshot(db) == beforeScaffolds, "Join-code scaffold changed stored data");
-Console.WriteLine($"PASS: POST /classes/{{classId}}/join-code scaffold ({assertions - beforeJoinCode} assertions).");
-
-var beforeJoin = assertions;
-As(null);
-await Expect(HttpStatusCode.Unauthorized, await http.PostAsJsonAsync("/me/classes/join", new { code = "EXAMPLE" }), "Anonymous join scaffold");
-As(teacher);
-await Expect(HttpStatusCode.Forbidden, await http.PostAsJsonAsync("/me/classes/join", new { code = "EXAMPLE" }), "Teacher join scaffold");
-As(student);
-await Pending(await http.PostAsync("/me/classes/join", null), "Empty provisional join payload");
-await Pending(await http.PostAsJsonAsync("/me/classes/join", new { code = "EXAMPLE", userId = otherStudent.Id }), "Provisional join payload");
-await Pending(await http.PostAsJsonAsync("/me/classes/join", new { differentField = "not a final schema" }), "Undefined join fields");
-await Expect(HttpStatusCode.BadRequest, await http.PostAsync("/me/classes/join",
-    new StringContent("{", System.Text.Encoding.UTF8, "application/json")), "Malformed provisional join JSON");
-Check(await PendingSnapshot(db) == beforeScaffolds, "Join scaffold changed membership or other stored data");
-Console.WriteLine($"PASS: POST /me/classes/join scaffold ({assertions - beforeJoin} assertions).");
-
-var beforeSummary = assertions;
-var summaryPath = $"/classes/{alpha.Id}/activity-summary";
-As(null);
-await Expect(HttpStatusCode.Unauthorized, await http.GetAsync(summaryPath), "Anonymous report scaffold");
-As(student);
-await Expect(HttpStatusCode.Forbidden, await http.GetAsync(summaryPath), "Student report scaffold");
-As(otherTeacher);
-await Expect(HttpStatusCode.NotFound, await http.GetAsync(summaryPath), "Unrelated teacher report scaffold");
-As(teacher);
-await Expect(HttpStatusCode.BadRequest, await http.GetAsync("/classes/0/activity-summary"), "Invalid report class ID");
-await Pending(await http.GetAsync(summaryPath), "Report scaffold must not fabricate statistics");
-Check(await PendingSnapshot(db) == beforeScaffolds, "Report scaffold changed stored data");
-Console.WriteLine($"PASS: GET /classes/{{classId}}/activity-summary scaffold ({assertions - beforeSummary} assertions).");
 
 var beforeSync = assertions;
 As(null);
@@ -339,15 +299,24 @@ using (var openApi = System.Text.Json.JsonDocument.Parse(await http.GetStringAsy
 {
     var paths = openApi.RootElement.GetProperty("paths");
     foreach (var (path, method) in new[] {
-        ("/classes/{classId}", "delete"), ("/classes/{classId}/join-code", "post"),
-        ("/me/classes/join", "post"), ("/classes/{classId}/activity-summary", "get"), ("/sync/batches", "post") })
+        ("/sync/batches", "post") })
     {
         var responses = paths.GetProperty(path).GetProperty(method).GetProperty("responses");
         Check(responses.TryGetProperty("501", out _), "Scaffold missing explicit 501 metadata: " + path);
         Check(!responses.EnumerateObject().Any(response => response.Name.StartsWith('2')), "Scaffold advertises success: " + path);
     }
+    var deletion = paths.GetProperty("/classes/{classId}").GetProperty("delete").GetProperty("responses");
+    Check(deletion.TryGetProperty("204", out _), "Class deletion success absent from OpenAPI");
+    Check(!deletion.TryGetProperty("501", out _), "Class deletion still advertises scaffold response");
+    var issuance = paths.GetProperty("/classes/{classId}/join-code").GetProperty("post").GetProperty("responses");
+    Check(issuance.TryGetProperty("200", out _) && !issuance.TryGetProperty("501", out _), "Join code still advertises scaffold response");
+    var joining = paths.GetProperty("/me/classes/join").GetProperty("post").GetProperty("responses");
+    Check(joining.TryGetProperty("200", out _) && joining.TryGetProperty("429", out _) && !joining.TryGetProperty("501", out _), "Class join OpenAPI response contract");
+    var reporting = paths.GetProperty("/classes/{classId}/activity-summary").GetProperty("get").GetProperty("responses");
+    Check(reporting.TryGetProperty("200", out _) && !reporting.TryGetProperty("501", out _), "Report OpenAPI response contract");
 }
 Console.WriteLine($"PASS: scaffold OpenAPI metadata ({assertions - beforeMetadata} assertions).");
+assertions += await DeleteClassChecks.Run(http, db, teacher, otherTeacher, student, otherStudent, As, () => PendingSnapshot(db), clock);
 Console.WriteLine($"PASS: {assertions} total class/scaffold/OpenAPI assertions against isolated PostgreSQL.");
 
 async Task Pending(HttpResponseMessage response, string message)
@@ -370,6 +339,7 @@ async Task<string> PendingSnapshot(TemanBicaraDbContext database)
             .Select(m => new { m.ClassRoomsid, m.Teachersid, m.JoinedAt }).ToArrayAsync(),
         Students = await database.ClassRoomsStudents.AsNoTracking().OrderBy(m => m.ClassRoomsid).ThenBy(m => m.Studentid)
             .Select(m => new { m.ClassRoomsid, m.Studentid, m.JoinedAt }).ToArrayAsync(),
+        Codes = await database.ClassJoinCodes.AsNoTracking().OrderBy(c => c.ClassRoomsid).ToArrayAsync(),
         Users = await database.Users.AsNoTracking().OrderBy(u => u.Id)
             .Select(u => new { u.Id, u.AuthVersion, u.Rolesid, u.UpdatedAt }).ToArrayAsync(),
         Assets = await database.Assets.AsNoTracking().OrderBy(a => a.Id)

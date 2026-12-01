@@ -51,12 +51,8 @@ builder.Services.AddRateLimiter(options =>
             PermitLimit = builder.Configuration.GetValue("Auth:RequestsPerMinute", 10),
             Window = TimeSpan.FromMinutes(1), QueueLimit = 0, AutoReplenishment = true
         }));
-    options.OnRejected = async (context, ct) =>
-    {
-        context.HttpContext.Response.StatusCode = 429;
-        context.HttpContext.Response.Headers.RetryAfter = "60";
-        await context.HttpContext.Response.WriteAsJsonAsync(new ApiError("rate_limited", "Terlalu banyak percobaan. Tunggu satu menit."), ct);
-    };
+    options.AddClassJoinPolicy();
+    options.OnRejected = ClassJoinRateLimiting.Reject;
 });
 builder.Services.AddControllers().ConfigureApiBehaviorOptions(options =>
 {
@@ -78,9 +74,9 @@ var app = builder.Build();
 app.UseAuthErrors();
 if (app.Environment.IsDevelopment()) app.MapOpenApi();
 app.UseHttpsRedirection();
-app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseRateLimiter();
 app.MapControllers();
 app.Run();
 

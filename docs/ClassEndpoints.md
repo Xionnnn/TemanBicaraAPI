@@ -1,9 +1,15 @@
 # Class endpoints
 
-Implemented November 30, 2026. These endpoints use the existing class and
-membership tables. No schema migration is required. The sibling frontend now calls
-all five endpoints from its teacher and student class screens. Join codes, class
-deletion, and reports remain unavailable in those account-backed flows.
+The original five endpoints were implemented November 30, 2026 and are connected
+to the sibling frontend. On December 1, class deletion was implemented under the
+confirmed rule that a class has one teacher. Apply the additive
+`TemanBicaraAPI.MobileAPI/Database/003-single-class-teacher.sql` migration to enforce
+that rule in existing Cold databases. The frontend delete action is now connected
+with confirmation, pending/error states, and list refresh. Class-code issuance and
+student joining are implemented and connected to the sibling frontend dialogs.
+See [Class join codes](ClassJoinCodes.md) for the new `004`
+migration and ten-minute code contract. Activity summaries now return word-usage
+statistics; see [Activity reports](ActivityReports.md). Only sync remains a scaffold.
 
 All requests require `Authorization: Bearer <credential>` from the existing
 authentication flow. The server derives the caller UUID and current role from
@@ -19,6 +25,10 @@ Responses use camelCase JSON.
 | `GET /classes/{classId}/students` | Teacher linked to this class | `200`, array of students |
 | `DELETE /classes/{classId}/students/{studentId}` | Teacher linked to this class | `204`, membership absent |
 | `DELETE /me/classes/{classId}` | Student | `204`, own membership absent |
+| `DELETE /classes/{classId}` | The class's Teacher | `204`, class and its memberships deleted |
+| `POST /classes/{classId}/join-code` | The class's Teacher | `200`, active code, expiry, server time |
+| `POST /me/classes/join` | Student | `200`, joined class summary |
+| `GET /classes/{classId}/activity-summary` | The class's Teacher | `200`, current students and word-usage statistics |
 
 ### List my classes
 
@@ -91,6 +101,44 @@ It preserves the account, activity, assets, class, and all other memberships.
 An absent membership, including an unknown class, returns `204`; this endpoint
 does not disclose whether an unrelated class exists. No request body is required.
 
+### Delete a class
+
+Confirmed December 1: a class has one teacher, and deleting it removes the entire
+class. A teacher may own multiple classes. The authenticated teacher must be linked
+to the requested class; a caller cannot choose another teacher through JSON or query
+parameters. No request body is required.
+
+The handler locks the parent class and its teacher association in one transaction,
+checks ownership, deletes all student and teacher memberships for that class, then
+deletes the class itself. It returns `204` with no body only after commit. A failure
+rolls back all deletions. Account records, assets, sessions, event logs, other classes,
+and their memberships remain intact. Join codes cascade through the additive `004`
+foreign key and participate in the same deletion transaction. Membership removal is explicit, so deletion
+does not depend on the existing foreign keys using `ON DELETE CASCADE`.
+
+Missing, already deleted, or inaccessible classes return `404 class_not_found`.
+Two concurrent deletes commit once: one receives `204`, the other `404`. Locking
+the teacher association prevents an earlier owner check from authorizing deletion
+after ownership changed. A legacy class with multiple associated teachers returns
+`409 class_teacher_conflict` and remains unchanged.
+
+### Single-teacher migration
+
+Run `003-single-class-teacher.sql` with the existing deployment SQL migration process
+before using this change against the Cold DB. The application does not apply it
+automatically. Do not rerun `001-auth.sql` on a populated database.
+
+The migration creates the unique index
+`class_rooms_teachers_one_teacher_per_class` on `class_rooms_teachers.class_roomsid`.
+It preserves the existing junction table, composite key, timestamps, and data; the
+EF collection mapping remains compatible, with cardinality constrained by this
+index. Class creation still inserts the class and its single teacher atomically.
+
+The script is transactional and rerunnable. If any class has multiple teachers it
+aborts without selecting an owner or deleting associations; resolve each conflict
+explicitly before rerunning. It also rejects an incompatible existing index with
+the same name. No shared/production database migration was run in development.
+
 ## Errors
 
 - `401`: missing, invalid, or revoked credential.
@@ -98,6 +146,9 @@ does not disclose whether an unrelated class exists. No request body is required
 - `400`: invalid input, including nonpositive class IDs or an empty student UUID.
 - `404 class_not_found`: teacher has no access to the requested class.
 - `409 class_name_exists`: class name violates existing database uniqueness.
+- `409 class_teacher_conflict`: deletion or code issuance encountered legacy multiple-teacher data.
+- `400 invalid_class_code`: student supplied an unknown, expired, replaced, or unusable code.
+- `429 rate_limited`: student exhausted the per-account join budget; retry after 60 seconds.
 - `503 service_unavailable`: an unexpected server/storage failure.
 
 Routes require numeric class IDs and UUID student IDs. Nonmatching route formats
@@ -128,12 +179,34 @@ activity, assets, and unrelated memberships. The existing authentication suite
 also passed 122 assertions using a separate test database in that cluster.
 These checks do not verify the shared Supabase deployment or Android integration.
 
+December 1 verification: 154 HTTP/PostgreSQL/OpenAPI assertions passed, including
+35 class-deletion/migration assertions. Checks cover owner authorization, invalid
+IDs, full removal of populated classes and memberships, preserved personal data,
+rollback after an injected parent-delete failure, concurrent deletion, ownership
+changes during deletion, and foreign keys configured with `NO ACTION`. Migration
+checks cover repeat application without data changes, refusal of ambiguous legacy
+ownership, incorrect existing index definitions, and rejection of a second teacher.
+These checks used a dedicated local database, not the shared Cold DB. The 122
+authentication regression assertions also passed, and the solution built with
+zero warnings/errors.
+
+December 1 class-code verification: 348 assertions passed after adding issuance,
+joining, and their migration. This includes 65 issuance checks, 147 join/race/rate
+checks, and 38 deletion/ownership checks with stored codes included in rollback
+snapshots. The separate authentication suite passed 122 regression assertions.
+See [Class join codes](ClassJoinCodes.md) for the exercised scenarios and limits.
+
+December 1 activity-report verification: 370 class/scaffold/OpenAPI checks passed,
+including 29 report/parser/privacy assertions and 39 deletion/ownership checks.
+The separate auth suite passed 122 regressions. Reports were checked for precise
+counting, current-membership boundaries, concurrency, cancellation, empty data,
+and preservation of stored records. The solution built with zero warnings/errors.
+
 ## Deferred contracts
 
-Class deletion needs a decision on deleting the class versus unlinking one teacher.
-Join codes need expiry, renewal, and storage rules. Reports need an agreed counting
-metric and time/membership scope. Synchronization needs ID mapping, batch validation,
-acknowledgment, and conflict/retry contracts. These operations now have
-[prepared route/handler scaffolds](PendingEndpoints.md) returning `501 contract_pending`;
-their business behavior is not implemented and they perform no mutations.
+Synchronization needs ID mapping, batch validation, acknowledgment, and conflict/retry
+contracts. Its [prepared scaffold](PendingEndpoints.md) returns `501 contract_pending`
+and performs no mutations. The report uses `message_completed` occurrences for
+current students, starting at their current membership's joined_at, as confirmed in
+[Activity reports](ActivityReports.md).
 The frontend academic-year field remains unresolved.

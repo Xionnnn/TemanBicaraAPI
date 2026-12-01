@@ -1,12 +1,13 @@
 using System.Security.Claims;
-using System.Text.Json;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
+using Microsoft.AspNetCore.RateLimiting;
 using TemanBicaraAPI.Contracts.DTOs.Classes;
 using TemanBicaraAPI.Contracts.RequestModels.Classes;
 using TemanBicaraAPI.Contracts.ResponseModels.Common;
+using TemanBicaraAPI.MobileAPI.Middleware;
 
 namespace TemanBicaraAPI.MobileAPI.Controllers.Classes;
 
@@ -49,30 +50,44 @@ public sealed class ClassesController(IMediator mediator) : ControllerBase
 
     [HttpDelete("classes/{classId:long}")]
     [Authorize(Roles = "Teacher")]
-    [ProducesResponseType(typeof(ApiError), StatusCodes.Status501NotImplemented)]
-    public async Task<IActionResult> Delete(long classId, CancellationToken ct) =>
-        StatusCode(StatusCodes.Status501NotImplemented,
-            await mediator.Send(new DeleteClassRequest(CurrentUserId, classId), ct));
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(typeof(ApiError), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiError), StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> Delete(long classId, CancellationToken ct)
+    {
+        await mediator.Send(new DeleteClassRequest(CurrentUserId, classId), ct);
+        return NoContent();
+    }
 
     [HttpPost("classes/{classId:long}/join-code")]
     [Authorize(Roles = "Teacher")]
-    [ProducesResponseType(typeof(ApiError), StatusCodes.Status501NotImplemented)]
-    public async Task<IActionResult> CreateJoinCode(long classId, CancellationToken ct) =>
-        StatusCode(StatusCodes.Status501NotImplemented,
-            await mediator.Send(new CreateClassJoinCodeRequest(CurrentUserId, classId), ct));
+    [ProducesResponseType(typeof(ClassJoinCodeDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiError), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiError), StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<ClassJoinCodeDto>> CreateJoinCode(long classId,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] CreateClassJoinCodeBody? body, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "no-store";
+        return Ok(await mediator.Send(new CreateClassJoinCodeRequest(CurrentUserId, classId, body?.Regenerate ?? false), ct));
+    }
 
     [HttpPost("me/classes/join")]
     [Authorize(Roles = "Student")]
-    [ProducesResponseType(typeof(ApiError), StatusCodes.Status501NotImplemented)]
-    public async Task<IActionResult> Join(
-        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] JsonElement? payload, CancellationToken ct) =>
-        StatusCode(StatusCodes.Status501NotImplemented,
-            await mediator.Send(new JoinClassRequest(CurrentUserId, payload), ct));
+    [EnableRateLimiting(ClassJoinRateLimiting.Policy)]
+    [ProducesResponseType(typeof(ClassSummaryDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiError), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiError), StatusCodes.Status429TooManyRequests)]
+    public async Task<ActionResult<ClassSummaryDto>> Join(JoinClassBody body, CancellationToken ct) =>
+        Ok(await mediator.Send(new JoinClassRequest(CurrentUserId, body.Code), ct));
 
     [HttpGet("classes/{classId:long}/activity-summary")]
     [Authorize(Roles = "Teacher")]
-    [ProducesResponseType(typeof(ApiError), StatusCodes.Status501NotImplemented)]
-    public async Task<IActionResult> ActivitySummary(long classId, CancellationToken ct) =>
-        StatusCode(StatusCodes.Status501NotImplemented,
-            await mediator.Send(new GetClassActivitySummaryRequest(CurrentUserId, classId), ct));
+    [ProducesResponseType(typeof(ClassActivitySummaryDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiError), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiError), StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<ClassActivitySummaryDto>> ActivitySummary(long classId, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "no-store";
+        return Ok(await mediator.Send(new GetClassActivitySummaryRequest(CurrentUserId, classId), ct));
+    }
 }

@@ -128,6 +128,8 @@ public partial class TemanBicaraDbContext : DbContext
 
             entity.ToTable("class_rooms_teachers");
 
+            entity.HasIndex(e => e.ClassRoomsid, "class_rooms_teachers_one_teacher_per_class").IsUnique();
+
             entity.Property(e => e.ClassRoomsid).HasColumnName("class_roomsid");
             entity.Property(e => e.Teachersid).HasColumnName("teachersid");
             entity.Property(e => e.JoinedAt)
