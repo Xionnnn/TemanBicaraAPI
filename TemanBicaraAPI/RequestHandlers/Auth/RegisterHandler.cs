@@ -9,10 +9,10 @@ using TemanBicaraAPI.Entities;
 namespace TemanBicaraAPI.RequestHandlers.Auth;
 
 public sealed class RegisterHandler(TemanBicaraDbContext db,
-    Microsoft.AspNetCore.Identity.IPasswordHasher<UserAccount> hasher, VerificationCodes codes)
-    : IRequestHandler<RegisterRequest, VerificationResponse>
+    Microsoft.AspNetCore.Identity.IPasswordHasher<UserAccount> hasher, CredentialProtector credentials)
+    : IRequestHandler<RegisterRequest, LoginResponse>
 {
-    public async Task<VerificationResponse> Handle(RegisterRequest request, CancellationToken ct)
+    public async Task<LoginResponse> Handle(RegisterRequest request, CancellationToken ct)
     {
         var roleId = await db.Roles.Where(r => r.RoleName == request.Role).Select(r => r.Id).SingleAsync(ct);
         var account = new UserAccount(Guid.NewGuid(), request.Username.Trim(), request.Email.Trim().ToLowerInvariant(),
@@ -27,6 +27,6 @@ public sealed class RegisterHandler(TemanBicaraDbContext db,
             db.Entry(entity).State = EntityState.Detached;
             throw new AuthProblem(409, new("account_exists", "Username atau email sudah digunakan."));
         }
-        return await codes.Send(account, ct);
+        return new(credentials.Issue(account), AccountQueries.ToDto(account));
     }
 }

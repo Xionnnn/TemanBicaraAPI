@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using TemanBicaraAPI.Contracts.RequestModels.Auth;
+using TemanBicaraAPI.Contracts.ResponseModels.Auth;
 
 namespace TemanBicaraAPI.MobileAPI.Controllers.Auth;
 
@@ -12,8 +13,9 @@ namespace TemanBicaraAPI.MobileAPI.Controllers.Auth;
 public sealed class AuthController(IMediator mediator) : ControllerBase
 {
     [HttpPost("register"), AllowAnonymous, EnableRateLimiting("auth")]
+    [ProducesResponseType(typeof(LoginResponse), StatusCodes.Status201Created)]
     public async Task<IActionResult> Register(RegisterRequest request, CancellationToken ct) =>
-        Accepted(await mediator.Send(request, ct));
+        StatusCode(StatusCodes.Status201Created, await mediator.Send(request, ct));
 
     [HttpPost("verify-email"), AllowAnonymous, EnableRateLimiting("auth")]
     public async Task<IActionResult> Verify(VerifyRequest request, CancellationToken ct)

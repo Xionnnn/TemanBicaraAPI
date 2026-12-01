@@ -9,8 +9,8 @@ using TemanBicaraAPI.Entities;
 namespace TemanBicaraAPI.RequestHandlers.Auth;
 
 public sealed class LoginHandler(TemanBicaraDbContext db,
-    Microsoft.AspNetCore.Identity.IPasswordHasher<UserAccount> hasher, CredentialProtector credentials,
-    VerificationCodes codes) : IRequestHandler<LoginRequest, LoginResponse>
+    Microsoft.AspNetCore.Identity.IPasswordHasher<UserAccount> hasher, CredentialProtector credentials)
+    : IRequestHandler<LoginRequest, LoginResponse>
 {
     private static readonly string DummyHash = new Microsoft.AspNetCore.Identity.PasswordHasher<UserAccount>()
         .HashPassword(null!, "timing-only-password");
@@ -26,12 +26,6 @@ public sealed class LoginHandler(TemanBicaraDbContext db,
         var result = hasher.VerifyHashedPassword(candidate, candidate.PasswordHash, request.Password);
         if (user is null || result == Microsoft.AspNetCore.Identity.PasswordVerificationResult.Failed)
             throw new AuthProblem(401, new("invalid_login", "Username atau password salah."));
-        if (user.VerifiedAt is null)
-        {
-            var challenge = codes.Challenge(user);
-            throw new AuthProblem(403, new("verification_required", "Verifikasi email Anda terlebih dahulu.",
-                challenge.VerificationTicket, challenge.Email, challenge.ResendAfter));
-        }
         return new(credentials.Issue(user), AccountQueries.ToDto(user));
     }
 }
