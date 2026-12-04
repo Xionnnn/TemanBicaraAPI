@@ -114,9 +114,10 @@ an activity occurred. The same eligible event can appear in more than one curren
 class's report. No class-attribution data has been invented.
 
 The endpoint uses existing Cold tables and needs no new schema migration. It does
-not read a device's SQLite database. Production activity recording and upload are
-still absent, so real reports can remain empty until that separate pipeline is
-implemented. `POST /sync/batches` remains `501 contract_pending`.
+not read a device's SQLite database directly. Device activity is now uploaded by
+`POST /sync/batches`; see [Synchronization](Synchronization.md). Reports include
+accepted uploads according to the existing active-membership and joined-at scope.
+Offline activity remains absent until a later relevant action successfully syncs.
 
 ## Verification
 

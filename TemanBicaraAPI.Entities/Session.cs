@@ -5,7 +5,7 @@ namespace TemanBicaraAPI.Entities;
 
 public partial class Session
 {
-    public long Id { get; set; }
+    public Guid Id { get; set; }
 
     public DateTime? StartedAt { get; set; }
 

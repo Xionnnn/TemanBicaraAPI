@@ -278,23 +278,7 @@ Console.WriteLine($"PASS: {assertions} class endpoint assertions against isolate
 assertions += await ClassJoinCodeChecks.Run(http, db, teacher, otherTeacher, student, As, clock, codes);
 assertions += await JoinClassChecks.Run(http, db, teacher, otherTeacher, student, otherStudent, As, clock, codes);
 assertions += await ClassActivityChecks.Run(http, db, teacher, otherTeacher, student, otherStudent, As, clock, () => PendingSnapshot(db));
-var beforeScaffolds = await PendingSnapshot(db);
-
-var beforeSync = assertions;
-As(null);
-await Expect(HttpStatusCode.Unauthorized, await http.PostAsync("/sync/batches", null), "Anonymous sync scaffold");
-As(unsupported);
-await Expect(HttpStatusCode.Forbidden, await http.PostAsync("/sync/batches", null), "Unknown role sync scaffold");
-As(student);
-await Pending(await http.PostAsync("/sync/batches", null), "Empty provisional batch");
-await Pending(await http.PostAsJsonAsync("/sync/batches", new { sessions = new[] { new { userId = otherStudent.Id } } }), "Provisional batch must not accept records");
-await Pending(await http.PostAsJsonAsync("/sync/batches", new { differentField = "not a final schema" }), "Undefined batch fields");
-await Expect(HttpStatusCode.BadRequest, await http.PostAsync("/sync/batches",
-    new StringContent("{", System.Text.Encoding.UTF8, "application/json")), "Malformed provisional sync JSON");
-As(teacher);
-await Pending(await http.PostAsJsonAsync("/sync/batches", new { }), "Teacher provisional sync eligibility");
-Check(await PendingSnapshot(db) == beforeScaffolds, "Sync scaffold persisted or acknowledged data");
-Console.WriteLine($"PASS: POST /sync/batches scaffold ({assertions - beforeSync} assertions).");
+assertions += await SyncBatchChecks.Run(http, db, teacher, otherStudent, unsupported, As, clock);
 
 var beforeMetadata = assertions;
 using (var openApi = System.Text.Json.JsonDocument.Parse(await http.GetStringAsync("/openapi/v1.json")))
@@ -304,8 +288,8 @@ using (var openApi = System.Text.Json.JsonDocument.Parse(await http.GetStringAsy
         ("/sync/batches", "post") })
     {
         var responses = paths.GetProperty(path).GetProperty(method).GetProperty("responses");
-        Check(responses.TryGetProperty("501", out _), "Scaffold missing explicit 501 metadata: " + path);
-        Check(!responses.EnumerateObject().Any(response => response.Name.StartsWith('2')), "Scaffold advertises success: " + path);
+        Check(responses.TryGetProperty("204", out _) && responses.TryGetProperty("409", out _), "Sync success/conflict metadata: " + path);
+        Check(!responses.TryGetProperty("501", out _), "Sync still advertises a scaffold: " + path);
     }
     var deletion = paths.GetProperty("/classes/{classId}").GetProperty("delete").GetProperty("responses");
     Check(deletion.TryGetProperty("204", out _), "Class deletion success absent from OpenAPI");
@@ -317,19 +301,9 @@ using (var openApi = System.Text.Json.JsonDocument.Parse(await http.GetStringAsy
     var reporting = paths.GetProperty("/classes/{classId}/activity-summary").GetProperty("get").GetProperty("responses");
     Check(reporting.TryGetProperty("200", out _) && !reporting.TryGetProperty("501", out _), "Report OpenAPI response contract");
 }
-Console.WriteLine($"PASS: scaffold OpenAPI metadata ({assertions - beforeMetadata} assertions).");
+Console.WriteLine($"PASS: endpoint OpenAPI metadata ({assertions - beforeMetadata} assertions).");
 assertions += await DeleteClassChecks.Run(http, db, teacher, otherTeacher, student, otherStudent, As, () => PendingSnapshot(db), clock, codes);
-Console.WriteLine($"PASS: {assertions} total class/scaffold/OpenAPI assertions against isolated PostgreSQL.");
-
-async Task Pending(HttpResponseMessage response, string message)
-{
-    using (response)
-    {
-        Check(response.StatusCode == HttpStatusCode.NotImplemented, message + " must return 501");
-        var error = await response.Content.ReadFromJsonAsync<ApiError>();
-        Check(error?.Code == "contract_pending", message + " must identify pending contract");
-    }
-}
+Console.WriteLine($"PASS: {assertions} total class/sync/OpenAPI assertions against isolated PostgreSQL.");
 
 async Task<string> PendingSnapshot(TemanBicaraDbContext database)
 {

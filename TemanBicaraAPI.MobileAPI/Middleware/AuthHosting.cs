@@ -17,6 +17,12 @@ public static class AuthHosting
             await context.Response.WriteAsJsonAsync(problem.Error);
             return;
         }
+        if (exception is BadHttpRequestException { StatusCode: StatusCodes.Status413PayloadTooLarge })
+        {
+            context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+            await context.Response.WriteAsJsonAsync(new ApiError("payload_too_large", "Ukuran data yang dikirim melebihi batas layanan."));
+            return;
+        }
         if (exception is ValidationException validation)
         {
             context.Response.StatusCode = 400;

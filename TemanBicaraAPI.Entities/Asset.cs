@@ -5,7 +5,7 @@ namespace TemanBicaraAPI.Entities;
 
 public partial class Asset
 {
-    public long Id { get; set; }
+    public Guid Id { get; set; }
 
     public string AssetName { get; set; } = null!;
 

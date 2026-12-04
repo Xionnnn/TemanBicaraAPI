@@ -15,10 +15,20 @@ namespace TemanBicaraAPI.MobileAPI.Controllers.Sync;
 public sealed class SyncController(IMediator mediator) : ControllerBase
 {
     [HttpPost("batches")]
-    [ProducesResponseType(typeof(ApiError), StatusCodes.Status501NotImplemented)]
+    [RequestSizeLimit(512 * 1024)]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(typeof(ApiError), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiError), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ApiError), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ApiError), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(StatusCodes.Status413PayloadTooLarge)]
+    [ProducesResponseType(typeof(ApiError), StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> SubmitBatch(
-        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] JsonElement? payload, CancellationToken ct) =>
-        StatusCode(StatusCodes.Status501NotImplemented,
-            await mediator.Send(new SubmitSyncBatchRequest(
-                Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!), payload), ct));
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] JsonElement? payload, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "no-store";
+        await mediator.Send(new SubmitSyncBatchRequest(
+            Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!), payload), ct);
+        return NoContent();
+    }
 }

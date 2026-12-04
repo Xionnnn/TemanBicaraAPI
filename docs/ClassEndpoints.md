@@ -7,7 +7,8 @@ issuance/deletion/reports reject ambiguous ownership in existing data. Codes are
 stored in a process-local singleton and expire after ten minutes or an API restart.
 See [Class join codes](ClassJoinCodes.md) for the single-instance limit and unchanged
 wire contract. The FE remains connected. Activity summaries are documented in
-[Activity reports](ActivityReports.md); only sync remains a scaffold. Older dated
+[Activity reports](ActivityReports.md). UUID batch sync was implemented December 4;
+see [Synchronization](Synchronization.md). Older dated
 verification results below refer to the implementation tested on those dates.
 
 All requests require `Authorization: Bearer <credential>` from the existing
@@ -197,9 +198,10 @@ and preservation of stored records. The solution built with zero warnings/errors
 
 ## Deferred contracts
 
-Synchronization needs ID mapping, batch validation, acknowledgment, and conflict/retry
-contracts. Its [prepared scaffold](PendingEndpoints.md) returns `501 contract_pending`
-and performs no mutations. The report uses `message_completed` occurrences for
+Synchronization now uses the [UUID batch contract](Synchronization.md), with
+transactional commit and empty-204 acknowledgment. It adds no technical Cold table;
+out-of-order multi-device asset requests remain limited without tombstones.
+The report uses `message_completed` occurrences for
 current students, starting at their current membership's joined_at, as confirmed in
 [Activity reports](ActivityReports.md).
 The frontend academic-year field remains unresolved.
