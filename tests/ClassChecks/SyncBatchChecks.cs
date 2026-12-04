@@ -233,29 +233,82 @@ static class SyncBatchChecks
         async Task FrontendBridge()
         {
             var frontendRoot = Environment.GetEnvironmentVariable("TEMANBICARA_FE_ROOT");
-            if (string.IsNullOrEmpty(frontendRoot)) { Console.WriteLine("SKIP: FE SQLite bridge (set TEMANBICARA_FE_ROOT)."); return; }
+            if (string.IsNullOrEmpty(frontendRoot)) { Console.WriteLine("SKIP: FE recorder/report bridge (set TEMANBICARA_FE_ROOT)."); return; }
+            asUser(teacher);
+            var teacherCredential = http.DefaultRequestHeaders.Authorization!.Parameter;
+            using var created = await http.PostAsJsonAsync("/classes", new { className = "Recorder Pipeline Checks" });
+            Check(created.StatusCode == HttpStatusCode.Created, "Teacher creates the recorder fixture class");
+            var classroom = (await created.Content.ReadFromJsonAsync<ClassSummaryDto>())!;
+            var code = (await (await http.PostAsJsonAsync($"/classes/{classroom.Id}/join-code", new { regenerate = false }))
+                .Content.ReadFromJsonAsync<ClassJoinCodeDto>())!;
+            asUser(student);
+            var studentCredential = http.DefaultRequestHeaders.Authorization!.Parameter;
+            using var joined = await http.PostAsJsonAsync("/me/classes/join", new { code = code.Code });
+            Check(joined.StatusCode == HttpStatusCode.OK, "Student joins through the actual API");
+            Check(await db.ClassRoomsStudents.AnyAsync(m => m.ClassRoomsid == classroom.Id && m.Studentid == student.Id), "Membership is persisted");
+            asUser(otherStudent); var otherCredential = http.DefaultRequestHeaders.Authorization!.Parameter;
+            asUser(student);
+            clock.Advance(TimeSpan.FromMinutes(1));
             var script = Path.Combine(frontendRoot, "scripts", "sync-integration.cjs");
             var start = new ProcessStartInfo("node") { WorkingDirectory = frontendRoot, UseShellExecute = false,
                 RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
             start.ArgumentList.Add(script);
             start.Environment["EXPO_PUBLIC_API_URL"] = http.BaseAddress!.ToString().TrimEnd('/');
-            start.Environment["TEMANBICARA_SYNC_TEST_CREDENTIAL"] = http.DefaultRequestHeaders.Authorization!.Parameter;
+            start.Environment["TEMANBICARA_SYNC_TEST_CREDENTIAL"] = studentCredential;
             start.Environment["TEMANBICARA_SYNC_TEST_USER"] = student.Id.ToString();
-            start.Environment["TEMANBICARA_SYNC_TEST_TIME"] = Time();
+            start.Environment["TEMANBICARA_SYNC_TEST_TEACHER_CREDENTIAL"] = teacherCredential;
+            start.Environment["TEMANBICARA_SYNC_TEST_TEACHER_USER"] = teacher.Id.ToString();
+            start.Environment["TEMANBICARA_SYNC_TEST_OTHER_CREDENTIAL"] = otherCredential;
+            start.Environment["TEMANBICARA_SYNC_TEST_OTHER_USER"] = otherStudent.Id.ToString();
+            start.Environment["TEMANBICARA_SYNC_TEST_CLASS"] = classroom.Id.ToString();
+            start.Environment["TEMANBICARA_SYNC_TEST_TIME"] = Time(clock.GetUtcNow().UtcDateTime.AddSeconds(-30));
             using var process = Process.Start(start)!;
             var output = process.StandardOutput.ReadToEndAsync(); var errors = process.StandardError.ReadToEndAsync();
-            await process.WaitForExitAsync();
-            Check(process.ExitCode == 0, "Real FE SQLite -> HTTP bridge: " + await errors);
+            try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60)); }
+            catch (TimeoutException) { process.Kill(entireProcessTree: true); throw; }
+            Check(process.ExitCode == 0, "FE recorder/SQLite/upload/report/render bridge: " + await errors);
             var result = JsonNode.Parse(await output)!;
             var bridgeSession = Guid.Parse(result["session"]!.GetValue<string>());
+            var otherSession = Guid.Parse(result["otherSession"]!.GetValue<string>());
             var removedAsset = Guid.Parse(result["asset"]!.GetValue<string>());
             var lostAsset = Guid.Parse(result["lostAsset"]!.GetValue<string>());
-            Check(await db.Sessions.AnyAsync(s => s.Id == bridgeSession && s.Usersid == student.Id), "Actual SQLite UUID/owner persisted");
-            Check(await db.EventLogs.CountAsync(e => e.Sessionsid == bridgeSession) == 2, "Actual SQLite events deduplicated");
-            Check(!await db.Assets.AnyAsync(a => a.Id == removedAsset || a.Id == lostAsset), "Actual Hot deletion wins after lost response");
+            Check(await db.Sessions.AnyAsync(s => s.Id == bridgeSession && s.Usersid == student.Id && s.EndedAt != null), "Actual recorder session UUID/owner/closure persisted");
+            Check(await db.EventLogs.CountAsync(e => e.Sessionsid == bridgeSession) == 7, "Five selections plus two completed messages, without replay duplicates");
+            Check(await db.EventLogs.CountAsync(e => e.Sessionsid == otherSession && e.Sessions.Usersid == otherStudent.Id) == 2, "Switched account uploads only its own activity");
+            Check(!await db.Assets.AnyAsync(a => a.Id == removedAsset || a.Id == lostAsset), "Hot deletion wins after lost response");
             Check(!(await db.EventLogs.AsNoTracking().Where(e => e.Sessionsid == bridgeSession).Select(e => e.Payload).ToArrayAsync())
                 .Any(payload => payload!.Contains("file:") || payload.Contains("custom-images")), "Local paths never reached Cold");
-            Console.WriteLine("PASS: actual FE SQLite outbox/coordinator/transport -> HTTP -> PostgreSQL, including offline/replay/delete.");
+            Check(result["renderCases"]!.GetValue<int>() == 3, "Actual teacher component renders server statistics at phone/tablet/large-text dimensions");
+            asUser(teacher);
+            var report = (await http.GetFromJsonAsync<ClassActivitySummaryDto>($"/classes/{classroom.Id}/activity-summary"))!;
+            var summary = report.Students.Single();
+            Check(summary.Id == student.Id && summary.MessageCount == 2 && summary.TotalWords == 5, "Known recorder sentence and word totals reach the report");
+            Check(summary.Words.Select(w => (w.Word, w.Frequency)).SequenceEqual(new[] { ("Saya", 2L), ("minum", 2L), ("mau", 1L) }), "Known historical ranking and tie order");
+            using (var removed = await http.DeleteAsync($"/classes/{classroom.Id}/students/{student.Id}"))
+                Check(removed.StatusCode == HttpStatusCode.NoContent, "Teacher removes the synced student");
+            report = (await http.GetFromJsonAsync<ClassActivitySummaryDto>($"/classes/{classroom.Id}/activity-summary"))!;
+            Check(report.Students.Count == 0 && await db.EventLogs.CountAsync(e => e.Sessionsid == bridgeSession) == 7, "Removal hides the student without deleting activity");
+            clock.Advance(TimeSpan.FromMinutes(1));
+            asUser(student);
+            using (var rejoined = await http.PostAsJsonAsync("/me/classes/join", new { code = code.Code }))
+                Check(rejoined.StatusCode == HttpStatusCode.OK, "Student rejoins with still-valid code");
+            asUser(teacher);
+            report = (await http.GetFromJsonAsync<ClassActivitySummaryDto>($"/classes/{classroom.Id}/activity-summary"))!;
+            Check(report.Students.Single().MessageCount == 0 && report.Students.Single().TotalWords == 0, "Rejoin excludes activity from the former membership");
+            var afterJoin = Time(clock.GetUtcNow().UtcDateTime);
+            var newSession = Guid.NewGuid(); var newEvent = Guid.NewGuid();
+            var sessionOp = Session(newSession);
+            sessionOp["data"]!["startedAt"] = afterJoin; sessionOp["data"]!["createdAt"] = afterJoin; sessionOp["data"]!["updatedAt"] = afterJoin;
+            var eventOp = Event(newEvent, newSession, removedAsset);
+            eventOp["data"]!["createdAt"] = afterJoin; eventOp["data"]!["updatedAt"] = afterJoin;
+            eventOp["data"]!["payload"] = new JsonObject { ["version"] = 1,
+                ["items"] = new JsonArray(result["cards"]![0]!.DeepClone(), result["cards"]![2]!.DeepClone()) };
+            asUser(student); await Expect(HttpStatusCode.NoContent, Batch(sessionOp, eventOp), "Post-rejoin activity upload");
+            asUser(teacher);
+            report = (await http.GetFromJsonAsync<ClassActivitySummaryDto>($"/classes/{classroom.Id}/activity-summary"))!;
+            Check(report.Students.Single().MessageCount == 1 && report.Students.Single().TotalWords == 2, "Only new-membership activity is counted after rejoin");
+            asUser(student);
+            Console.WriteLine("PASS: real class create/join -> ActivityRecorder -> durable SQLite/outbox -> HTTP -> PostgreSQL -> report -> teacher component (2 sentences, 5 words; Saya=2, mau=1, minum=2), plus offline/replay/account switch/removal/rejoin.");
         }
     }
 }

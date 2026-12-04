@@ -120,18 +120,29 @@ $env:TEMANBICARA_FE_ROOT = "E:/BINUS/Skripsi/Teman Bicara/TemanBicaraFE"
 dotnet run --project tests/ClassChecks/ClassChecks.csproj --no-launch-profile
 ```
 
-The optional FE root enables `scripts/sync-integration.cjs` through a fixture-only
-credential passed in the child process environment. This uses actual FE schema,
-outbox, coordinator and HTTP transport with real PostgreSQL. It verifies offline
-retention, acceptance, replay and deletion after a simulated lost response.
-Do not invoke this helper with real accounts.
+The optional FE root enables `scripts/sync-integration.cjs` through fixture-only
+Student/Teacher/second-account credentials passed in the child process environment.
+The guarded backend fixture creates and joins a class through actual HTTP APIs.
+The child uses production ActivityRecorder, account-specific SQLite files, schema
+triggers, outbox, shared queue, coordinator, transport and report decoder. It records
+Saya/mau/minum, clears, then records Saya/minum; the report must contain two
+sentences, five card occurrences and frequencies Saya=2, mau=1, minum=2.
 
-December 4 results: 524 class/sync/OpenAPI assertions passed, including 152 sync
-assertions; 127 auth regression assertions passed separately. FE TypeScript, Expo
-lint and all 127 desktop tests passed (23 focused sync tests). Coverage includes
-ownership/collisions, builtin protection, atomic rollback, database write failure,
-cancellation, session replay, historical labels/deleted assets, UTF-8/body limits,
-unchanged nine-table schema, and teacher reports consuming uploaded activity.
-Only disposable loopback databases were modified. Successful ingestion has not
-been newly verified in the Android app, on physical devices, or against a hosted
-API/real application database. Earlier Android evidence covered the old 501 path.
+The expanded flow checks offline/reopen, unchanged output, duplicate deliveries,
+late acknowledgment after switching accounts, historical rename/delete, Teacher
+preview, and membership removal/rejoining. The teacher report's word counts remain
+consistent throughout. It also server-renders the actual TeacherHistoryView with
+native primitive/query/layout adapters at phone/tablet/large-text inputs; this
+checks chart/table values and captions rather than native visual layout or gestures.
+
+December 4 expanded results: 538 class/sync/OpenAPI assertions passed, including
+166 sync assertions and the recorder-to-report/component bridge; all 127 FE desktop
+tests and TypeScript/Expo lint passed. The prior ingestion-only run passed 524 assertions
+and 127 separate auth regressions. No production behavior or schema changes were
+needed for the known-activity scenario. Coverage also retains ownership/collisions,
+builtin protection, rollback, cancellation, request limits and nine-table schema
+checks. Only disposable loopback PostgreSQL and task-owned SQLite files were used.
+Successful ingestion has not been newly verified in the Android app, on physical
+devices, or against a hosted API/real application database. Earlier Android evidence
+covered the old 501 path. The frontend's [verification report](../../TemanBicaraFE/docs/SyncFrontendVerification.md)
+records exact results and remaining checks.
