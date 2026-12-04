@@ -11,7 +11,7 @@ using TemanBicaraAPI.Entities;
 static class JoinClassChecks
 {
     public static async Task<int> Run(HttpClient http, TemanBicaraDbContext db, User teacher,
-        User otherTeacher, User student, User otherStudent, Action<User?> asUser, ClassTestClock clock)
+        User otherTeacher, User student, User otherStudent, Action<User?> asUser, ClassTestClock clock, ClassJoinCodeStore codes)
     {
         var checks = 0;
         void Check(bool condition, string message) { if (!condition) throw new Exception(message); checks++; }
@@ -103,7 +103,7 @@ static class JoinClassChecks
             """);
         await Expect(HttpStatusCode.ServiceUnavailable, await Join(secondCode.Code), "Join persistence failure");
         Check(!await db.ClassRoomsStudents.AnyAsync(m => m.ClassRoomsid == second.Id), "Failed join persisted a membership");
-        Check(await db.ClassJoinCodes.AnyAsync(c => c.ClassRoomsid == second.Id && c.Code == secondCode.Code), "Failed join consumed code");
+        Check(codes.Find(secondCode.Code)?.ClassId == second.Id, "Failed join consumed code");
         await db.Database.ExecuteSqlRawAsync("DROP TRIGGER reject_test_student_join ON class_rooms_students; DROP FUNCTION reject_test_student_join();");
         await Expect(HttpStatusCode.OK, await Join(secondCode.Code), "Join after persistence recovery");
         Check(await db.ClassRoomsStudents.AnyAsync(m => m.ClassRoomsid == room.Id && m.Studentid == student.Id), "Joining another class removed previous membership");
@@ -116,8 +116,7 @@ static class JoinClassChecks
             await db.Database.ExecuteSqlInterpolatedAsync($"SELECT id FROM public.class_rooms WHERE id = {race.Id} FOR UPDATE");
             var waiting = Join(raceCode.Code);
             await WaitForLock(waiting, "class_rooms");
-            var replacement = ClassJoinCodes.Generate();
-            await db.ClassJoinCodes.Where(c => c.ClassRoomsid == race.Id).ExecuteUpdateAsync(set => set.SetProperty(c => c.Code, replacement));
+            codes.GetOrCreate(race.Id, teacher.Id, true);
             await transaction.CommitAsync();
             await Expect(HttpStatusCode.BadRequest, await waiting, "Code replaced while join waited", "invalid_class_code");
         }
@@ -145,7 +144,7 @@ static class JoinClassChecks
             await transaction.CommitAsync();
             await Expect(HttpStatusCode.BadRequest, await waiting, "Class deleted while join waited", "invalid_class_code");
         }
-        Check(!await db.ClassJoinCodes.AnyAsync(c => c.ClassRoomsid == race.Id) &&
+        Check(!codes.GetSnapshot().Any(c => c.ClassId == race.Id) &&
             !await db.ClassRoomsStudents.AnyAsync(m => m.ClassRoomsid == race.Id), "Deleted-class join left records");
 
         var reassigned = await Room("Code Owner Race");
@@ -158,7 +157,7 @@ static class JoinClassChecks
             await transaction.CommitAsync();
             await Expect(HttpStatusCode.NotFound, await waiting, "Old teacher issuance after owner change");
         }
-        Check(!await db.ClassJoinCodes.AnyAsync(c => c.ClassRoomsid == reassigned.Id), "Stale owner issued code");
+        Check(!codes.GetSnapshot().Any(c => c.ClassId == reassigned.Id), "Stale owner issued code");
 
         secondCode = await Issue(second);
         var rateStudent = new User { Id = Guid.NewGuid(), UserName = "rate_student", Email = "rate_student@example.test",

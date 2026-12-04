@@ -1,3 +1,4 @@
+using TemanBicaraAPI.Commons.Classes;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.DataProtection;
@@ -33,6 +34,7 @@ else if (!builder.Environment.IsDevelopment())
         .LoadPkcs12FromFile(certificatePath, builder.Configuration["Auth:KeyCertificatePassword"]));
 }
 builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<ClassJoinCodeStore>();
 builder.Services.AddDbContext<TemanBicaraDbContext>(options => options.UseNpgsql(connection));
 builder.Services.AddScoped<IVerificationEmail, VerificationEmail>();
 builder.Services.AddScoped<IPasswordHasher<UserAccount>, PasswordHasher<UserAccount>>();

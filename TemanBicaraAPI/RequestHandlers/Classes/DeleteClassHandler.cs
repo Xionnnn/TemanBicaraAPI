@@ -7,7 +7,7 @@ using TemanBicaraAPI.Entities;
 
 namespace TemanBicaraAPI.RequestHandlers.Classes;
 
-public sealed class DeleteClassHandler(TemanBicaraDbContext db) : IRequestHandler<DeleteClassRequest>
+public sealed class DeleteClassHandler(TemanBicaraDbContext db, ClassJoinCodeStore codes) : IRequestHandler<DeleteClassRequest>
 {
     public async Task Handle(DeleteClassRequest request, CancellationToken ct)
     {
@@ -31,6 +31,7 @@ public sealed class DeleteClassHandler(TemanBicaraDbContext db) : IRequestHandle
         if (await db.ClassRooms.Where(room => room.Id == request.ClassId).ExecuteDeleteAsync(ct) != 1)
             throw ClassNotFound();
         await transaction.CommitAsync(ct);
+        codes.Remove(request.ClassId);
     }
 
     private static ApiProblem ClassNotFound() =>

@@ -19,3 +19,6 @@ _ReSharper*/
 
 /TemanBicaraAPI.MobileAPI/appsettings.json
 /TemanBicaraAPI.MobileAPI/FOLDER_PATH_DILUAR_REPO
+
+# Local snapshots include copied account data and password hashes.
+/.local-testing/

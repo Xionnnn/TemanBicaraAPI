@@ -10,43 +10,43 @@ using TemanBicaraAPI.Entities;
 
 namespace TemanBicaraAPI.RequestHandlers.Classes;
 
-public sealed class JoinClassHandler(TemanBicaraDbContext db, TimeProvider time)
+public sealed class JoinClassHandler(TemanBicaraDbContext db, TimeProvider time, ClassJoinCodeStore codes)
     : IRequestHandler<JoinClassRequest, ClassSummaryDto>
 {
     public async Task<ClassSummaryDto> Handle(JoinClassRequest request, CancellationToken ct)
     {
         await ClassAccess.RequireRole(db, request.UserId, "Student", ct);
         var input = ClassJoinCodes.Normalize(request.Code);
-        var classId = await db.ClassJoinCodes.AsNoTracking().Where(value => value.Code == input)
-            .Select(value => (long?)value.ClassRoomsid).SingleOrDefaultAsync(ct);
-        if (classId is null) throw InvalidCode();
+        var candidate = codes.Find(input);
+        if (candidate is null) throw InvalidCode();
+        var classId = candidate.ClassId;
 
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var rooms = await db.ClassRooms.FromSqlInterpolated(
-            $"SELECT * FROM public.class_rooms WHERE id = {classId.Value} FOR UPDATE")
+            $"SELECT * FROM public.class_rooms WHERE id = {classId} FOR UPDATE")
             .AsNoTracking().ToListAsync(ct);
-        if (rooms.Count == 0) throw InvalidCode();
+        if (rooms.Count == 0) { codes.Remove(classId); throw InvalidCode(); }
 
-        // Recheck after the class lock: a teacher may have replaced the code while this request waited.
-        var code = await db.ClassJoinCodes.AsNoTracking().SingleOrDefaultAsync(value => value.ClassRoomsid == classId.Value, ct);
         var teachers = await db.ClassRoomsTeachers.FromSqlInterpolated(
-            $"SELECT * FROM public.class_rooms_teachers WHERE class_roomsid = {classId.Value} FOR SHARE")
+            $"SELECT * FROM public.class_rooms_teachers WHERE class_roomsid = {classId} FOR SHARE")
             .AsNoTracking().ToListAsync(ct);
+        // Replacement, expiry and ownership may change while this request waits for the class lock.
+        var code = codes.Find(input);
+        if (code is null || code.ClassId != classId || teachers.Count != 1 || code.TeacherId != teachers[0].Teachersid)
+            throw InvalidCode();
         var now = time.GetUtcNow();
-        if (code is null || code.Code != input || code.ExpiresAt <= now || teachers.Count != 1) throw InvalidCode();
-
         var joinedAt = new NpgsqlParameter("joined_at", NpgsqlDbType.Timestamp)
         {
             Value = DateTime.SpecifyKind(now.UtcDateTime, DateTimeKind.Unspecified)
         };
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO public.class_rooms_students (class_roomsid, studentid, joined_at)
-            VALUES ({classId.Value}, {request.UserId}, {joinedAt})
+            VALUES ({classId}, {request.UserId}, {joinedAt})
             ON CONFLICT (class_roomsid, studentid) DO NOTHING
             """, ct);
-        var count = await db.ClassRoomsStudents.CountAsync(member => member.ClassRoomsid == classId.Value, ct);
+        var count = await db.ClassRoomsStudents.CountAsync(member => member.ClassRoomsid == classId, ct);
         await transaction.CommitAsync(ct);
-        return new(classId.Value, rooms[0].ClassName, count);
+        return new(classId, rooms[0].ClassName, count);
     }
 
     private static ApiProblem InvalidCode() =>

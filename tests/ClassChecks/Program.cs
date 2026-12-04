@@ -1,3 +1,4 @@
+using TemanBicaraAPI.Commons.Classes;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -54,6 +55,7 @@ await db.SaveChangesAsync();
 db.ChangeTracker.Clear();
 
 var clock = new ClassTestClock();
+var codes = new ClassJoinCodeStore(clock);
 var protector = new CredentialProtector(new EphemeralDataProtectionProvider(), clock);
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
 builder.Logging.ClearProviders();
@@ -61,6 +63,7 @@ builder.WebHost.UseUrls("http://127.0.0.1:0");
 builder.Services.AddDbContext<TemanBicaraDbContext>(o => o.UseNpgsql(connection));
 builder.Services.AddSingleton(protector);
 builder.Services.AddSingleton<TimeProvider>(clock);
+builder.Services.AddSingleton(codes);
 builder.Services.AddScoped<CredentialAuthentication>();
 builder.Services.AddAuthentication(BearerHandler.SchemeName)
     .AddScheme<AuthenticationSchemeOptions, BearerHandler>(BearerHandler.SchemeName, _ => { });
@@ -86,7 +89,7 @@ app.MapControllers();
 app.MapOpenApi();
 await app.StartAsync();
 using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
-var assertions = 0;
+var assertions = ClassJoinCodeStoreChecks.Run();
 void Check(bool condition, string message)
 {
     if (!condition) throw new Exception(message);
@@ -190,13 +193,12 @@ Check((await http.GetFromJsonAsync<ClassStudentDto[]>($"/classes/{beta.Id}/stude
 await Expect(HttpStatusCode.NotFound, await http.GetAsync($"/classes/{hidden.Id}/students?userId={otherTeacher.Id}"), "Roster identity spoof");
 await Expect(HttpStatusCode.NotFound, await http.GetAsync("/classes/9223372036854775807/students"), "Missing class roster");
 await Expect(HttpStatusCode.BadRequest, await http.GetAsync("/classes/0/students"), "Invalid class ID");
-db.ClassRoomsTeachers.Add(new ClassRoomsTeacher { ClassRoomsid = beta.Id, Teachersid = otherTeacher.Id });
-try { await db.SaveChangesAsync(); throw new Exception("A second teacher was allowed for one class"); }
-catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException
-    { SqlState: "23505", ConstraintName: "class_rooms_teachers_one_teacher_per_class" })
-{
-    Check(true, "Single teacher uniqueness enforced");
-}
+Check(!db.Model.FindEntityType(typeof(ClassRoomsTeacher))!.GetIndexes().Any(index =>
+    index.IsUnique && index.Properties.Count == 1 && index.Properties[0].Name == nameof(ClassRoomsTeacher.ClassRoomsid)),
+    "Approved schema must not require the additional unique teacher index");
+Check(await db.Database.SqlQueryRaw<int>("SELECT COUNT(*)::integer AS \"Value\" FROM pg_tables WHERE schemaname='public'").SingleAsync() == 9,
+    "Approved fixture must contain exactly the nine application tables");
+
 db.ChangeTracker.Clear();
 As(otherTeacher);
 await Expect(HttpStatusCode.NotFound, await http.GetAsync($"/classes/{beta.Id}/students"), "Second teacher has no class access");
@@ -273,8 +275,8 @@ Check((await http.GetFromJsonAsync<ClassStudentDto[]>(rosterPath))!.Length == 0,
 Console.WriteLine($"PASS: DELETE /me/classes/{{classId}} ({assertions - beforeLeave} HTTP/database assertions).");
 Console.WriteLine($"PASS: {assertions} class endpoint assertions against isolated PostgreSQL.");
 
-assertions += await ClassJoinCodeChecks.Run(http, db, teacher, otherTeacher, student, As, clock);
-assertions += await JoinClassChecks.Run(http, db, teacher, otherTeacher, student, otherStudent, As, clock);
+assertions += await ClassJoinCodeChecks.Run(http, db, teacher, otherTeacher, student, As, clock, codes);
+assertions += await JoinClassChecks.Run(http, db, teacher, otherTeacher, student, otherStudent, As, clock, codes);
 assertions += await ClassActivityChecks.Run(http, db, teacher, otherTeacher, student, otherStudent, As, clock, () => PendingSnapshot(db));
 var beforeScaffolds = await PendingSnapshot(db);
 
@@ -316,7 +318,7 @@ using (var openApi = System.Text.Json.JsonDocument.Parse(await http.GetStringAsy
     Check(reporting.TryGetProperty("200", out _) && !reporting.TryGetProperty("501", out _), "Report OpenAPI response contract");
 }
 Console.WriteLine($"PASS: scaffold OpenAPI metadata ({assertions - beforeMetadata} assertions).");
-assertions += await DeleteClassChecks.Run(http, db, teacher, otherTeacher, student, otherStudent, As, () => PendingSnapshot(db), clock);
+assertions += await DeleteClassChecks.Run(http, db, teacher, otherTeacher, student, otherStudent, As, () => PendingSnapshot(db), clock, codes);
 Console.WriteLine($"PASS: {assertions} total class/scaffold/OpenAPI assertions against isolated PostgreSQL.");
 
 async Task Pending(HttpResponseMessage response, string message)
@@ -339,7 +341,7 @@ async Task<string> PendingSnapshot(TemanBicaraDbContext database)
             .Select(m => new { m.ClassRoomsid, m.Teachersid, m.JoinedAt }).ToArrayAsync(),
         Students = await database.ClassRoomsStudents.AsNoTracking().OrderBy(m => m.ClassRoomsid).ThenBy(m => m.Studentid)
             .Select(m => new { m.ClassRoomsid, m.Studentid, m.JoinedAt }).ToArrayAsync(),
-        Codes = await database.ClassJoinCodes.AsNoTracking().OrderBy(c => c.ClassRoomsid).ToArrayAsync(),
+        Codes = codes.GetSnapshot(),
         Users = await database.Users.AsNoTracking().OrderBy(u => u.Id)
             .Select(u => new { u.Id, u.AuthVersion, u.Rolesid, u.UpdatedAt }).ToArrayAsync(),
         Assets = await database.Assets.AsNoTracking().OrderBy(a => a.Id)

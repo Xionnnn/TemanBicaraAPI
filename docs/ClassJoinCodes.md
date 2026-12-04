@@ -1,5 +1,11 @@
 # Class join codes
 
+December 3, 2026 schema alignment: codes now live only in the API process. The
+approved nine-table schema is unchanged; the former `003`/`004` migrations and
+join-code EF entity were removed. Restarting the API invalidates its codes. Run
+one API instance for this implementation; requests across separate instances do
+not share codes. Endpoint request/response shapes are unchanged.
+
 Implemented December 1, 2026 from the supplied activity diagram, Membuat kode
 gabung ke kelas (November 28, 2026). The diagram confirms reuse of an active code,
 creation when absent/expired, a ten-minute lifetime, explicit replacement, and
@@ -97,51 +103,66 @@ rate limit, and error names are implementation choices made for this task. The
 diagram specifies the ten-minute lifecycle, not these wire/storage details. The
 old five-minute `CONTOH` frontend preview is not the API contract.
 
-Apply `TemanBicaraAPI.MobileAPI/Database/004-class-join-codes.sql` after
-`003-single-class-teacher.sql` through the existing deployment process. The
-application does not run either migration automatically. Do not rerun the
-empty-database-only `001-auth.sql` on a populated database.
+The approved Cold schema is used as-is. No table, column or index is added for
+join codes, and no migration runs during application startup. The generated
+teacher membership mapping's former unique index is removed by the explicit
+schema-compatibility partial configuration. Existing class creation writes one
+Teacher membership. Deletion, issuance and reports reject ambiguous multi-teacher
+records instead of silently choosing an owner; direct external database writes
+are not constrained by an extra unique owner index.
 
-The Cold schema gains `public.class_join_codes`: one row per `class_roomsid`, a
-unique code, `issued_at`, and `expires_at` as `timestamptz`. Its class foreign key
-uses `ON DELETE CASCADE`. The Hot SQLite schema and existing membership timestamps
-remain unchanged. This is an additive Cold ERD extension, not a rename of an
-existing field. Codes are recoverable so an owner can retrieve the same active
-code after an API restart. Keep them out of logs. RLS is enabled, with public,
-Supabase `anon`, and `authenticated` access revoked. The trusted API database
-identity needs appropriate table privileges and RLS access, consistent with the
-existing server database setup. The SQL is transactional and rerunnable.
+`ClassJoinCodeStore` is one thread-safe singleton per API process. It retains one
+active record per class, including the issuing Teacher UUID, random code and UTC
+expiry. Two dictionaries provide class/code lookups under a shared lock. Expired
+entries are reclaimed on access; at most 10,000 unexpired class codes are held.
+Capacity exhaustion or five failed collision attempts returns the existing
+`503 join_code_unavailable` without evicting another unexpired code or replacing
+a still-valid previous code. No user-entered invalid code creates a cache entry.
+Keep active codes out of logs.
 
-Generation uses `RandomNumberGenerator.GetString`; codes omit 0, 1, I, and O.
-Issuance locks the parent class and teacher association, rechecks ownership, then
-reuses or replaces its row in one transaction. A unique index prevents two
-classes from holding the same current code. PostgreSQL/EF savepoint retries handle
-random collisions without invalidating the old code on failure.
+A new process starts with no codes, while class/student memberships remain in
+PostgreSQL. Teacher retrieval generates another ten-minute code after restart;
+previous codes cannot be used. Multiple API instances require a separately agreed
+shared ephemeral store. Do not deploy this runtime store as independent replicas
+and assume codes are shared.
 
-Joining looks up the candidate class, locks the parent, and rechecks the current
-code, expiry, and teacher count after waiting. This shares the parent lock order
-with issuance and deletion: an old code cannot authorize a join after a committed
-replacement or deletion. Duplicate membership insertion uses a parameterized
-`ON CONFLICT DO NOTHING`. The pre-existing `joined_at` column is a timestamp without
-time zone and receives an explicitly typed UTC-convention value.
+Issuance locks the parent class and Teacher associations and rechecks ownership
+before reading/replacing runtime state. Generation uses cryptographic randomness
+and omits 0, 1, I and O. Collision/replacement checks are atomic in memory. A failed
+or lost issuance response is still uncertain: retrieve the active code before
+requesting another regeneration. Runtime state is not enlisted in the PostgreSQL
+transaction; there are no code records in PostgreSQL to roll back.
+
+Joining looks up the candidate in memory, locks the parent class, then rechecks
+the exact code, expiry and issuing Teacher against current ownership after any
+wait. It uses the same class lock order as issuance/deletion. Only the existing
+`class_rooms_students` membership is written, using parameterized `ON CONFLICT
+DO NOTHING`; the existing UTC-convention `joined_at` behavior is preserved. Class
+deletion removes the runtime code after its database transaction commits. Failed
+deletions preserve both memberships and the active code. Deleted classes or
+changed owners cannot authorize joins using stale runtime entries.
 
 ## Verification
 
 Run the isolated PostgreSQL HTTP suite using the instructions in
-[Class endpoints](ClassEndpoints.md). It tests real bearer authentication,
-ownership, request validation, persistence, precise expiry boundaries using an
-injectable clock, active-code reuse, regeneration, simultaneous opens/replacements,
-collision retries/rollback, duplicate joins, membership timestamps, current lists,
-and injected persistence failures. Lock-controlled tests cover replacement,
-expiry, deletion, and ownership changes while requests wait. Migration checks
-create the table from SQL, rerun it without losing codes, verify RLS, and exercise
-class-deletion cleanup and rollback. Separate authentication regression checks
-use their own local database and loopback SMTP capture.
+[Class endpoints](ClassEndpoints.md). It creates a dedicated disposable fixture
+with the nine approved application tables and no `class_join_codes` table or
+unique single-teacher index. It exercises real HTTP bearer authorization,
+MediatR validation, unchanged wire contracts, ten-minute expiry, replacement,
+concurrent requests, stale-code/ownership/deletion races, duplicate joins and
+injected membership/deletion failures. Runtime-store checks cover collisions,
+capacity reclamation, restart behavior and singleton DI. Auth regression uses a
+separate disposable database and local SMTP capture.
 
-These checks do not apply migrations to the shared Cold DB, verify hosted database
-permissions, or establish native UI behavior. The sibling frontend documents its
-integration checks separately. Deploying the schema remains a separate step.
+These checks do not modify the configured local application database or Supabase,
+apply any live migrations, or establish physical Android behavior. The historical
+December 1 counts described the retired database-backed implementation; use the
+December 3 verification results for this version.
 
-December 1 results: 348 class/scaffold/OpenAPI assertions and 122 authentication
-regression assertions passed against separate isolated local databases. The class
-total includes 65 issuance checks, 147 join checks, and 38 deletion/ownership checks.
+December 3 verification: the solution built with zero warnings/errors. The
+isolated class suite passed 384 assertions, including 21 runtime-store checks,
+61 issuance checks, 147 join/race/rate checks, and 35 deletion/ownership checks.
+The separate authentication suite passed 127 assertions; the FE's unchanged
+class contract suite passed 22 tests. All database suites used a dedicated
+loopback cluster on port 54331, never the configured ColdDb. No Android UI retest
+or live migration was performed.

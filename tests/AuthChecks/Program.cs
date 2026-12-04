@@ -1,3 +1,4 @@
+using TemanBicaraAPI.Commons.Classes;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Configuration;
@@ -379,6 +380,7 @@ static class TestServices
         services.AddSingleton<IVerificationEmail>(email);
         services.AddSingleton(config);
         services.AddSingleton(clock);
+        services.AddSingleton<ClassJoinCodeStore>();
         services.AddScoped<CredentialAuthentication>();
         services.AddScoped<VerificationCodes>();
         services.AddScoped<PasswordRecovery>();

@@ -1,15 +1,14 @@
 # Class endpoints
 
-The original five endpoints were implemented November 30, 2026 and are connected
-to the sibling frontend. On December 1, class deletion was implemented under the
-confirmed rule that a class has one teacher. Apply the additive
-`TemanBicaraAPI.MobileAPI/Database/003-single-class-teacher.sql` migration to enforce
-that rule in existing Cold databases. The frontend delete action is now connected
-with confirmation, pending/error states, and list refresh. Class-code issuance and
-student joining are implemented and connected to the sibling frontend dialogs.
-See [Class join codes](ClassJoinCodes.md) for the new `004`
-migration and ten-minute code contract. Activity summaries now return word-usage
-statistics; see [Activity reports](ActivityReports.md). Only sync remains a scaffold.
+December 3, 2026: the endpoints use the approved nine-table Cold schema without
+additional class-code storage or a unique single-teacher index. The former
+`003`/`004` SQL migrations were retired. Class creation assigns one Teacher;
+issuance/deletion/reports reject ambiguous ownership in existing data. Codes are
+stored in a process-local singleton and expire after ten minutes or an API restart.
+See [Class join codes](ClassJoinCodes.md) for the single-instance limit and unchanged
+wire contract. The FE remains connected. Activity summaries are documented in
+[Activity reports](ActivityReports.md); only sync remains a scaffold. Older dated
+verification results below refer to the implementation tested on those dates.
 
 All requests require `Authorization: Bearer <credential>` from the existing
 authentication flow. The server derives the caller UUID and current role from
@@ -112,9 +111,10 @@ The handler locks the parent class and its teacher association in one transactio
 checks ownership, deletes all student and teacher memberships for that class, then
 deletes the class itself. It returns `204` with no body only after commit. A failure
 rolls back all deletions. Account records, assets, sessions, event logs, other classes,
-and their memberships remain intact. Join codes cascade through the additive `004`
-foreign key and participate in the same deletion transaction. Membership removal is explicit, so deletion
-does not depend on the existing foreign keys using `ON DELETE CASCADE`.
+and their memberships remain intact. The process-local join code is removed only
+after the deletion commits; a failed deletion leaves it available. Membership
+removal is explicit, so deletion does not depend on the existing foreign keys
+using `ON DELETE CASCADE`.
 
 Missing, already deleted, or inaccessible classes return `404 class_not_found`.
 Two concurrent deletes commit once: one receives `204`, the other `404`. Locking
@@ -122,22 +122,15 @@ the teacher association prevents an earlier owner check from authorizing deletio
 after ownership changed. A legacy class with multiple associated teachers returns
 `409 class_teacher_conflict` and remains unchanged.
 
-### Single-teacher migration
+### Ownership under the approved schema
 
-Run `003-single-class-teacher.sql` with the existing deployment SQL migration process
-before using this change against the Cold DB. The application does not apply it
-automatically. Do not rerun `001-auth.sql` on a populated database.
-
-The migration creates the unique index
-`class_rooms_teachers_one_teacher_per_class` on `class_rooms_teachers.class_roomsid`.
-It preserves the existing junction table, composite key, timestamps, and data; the
-EF collection mapping remains compatible, with cardinality constrained by this
-index. Class creation still inserts the class and its single teacher atomically.
-
-The script is transactional and rerunnable. If any class has multiple teachers it
-aborts without selecting an owner or deleting associations; resolve each conflict
-explicitly before rerunning. It also rejects an incompatible existing index with
-the same name. No shared/production database migration was run in development.
+The approved composite key on `class_rooms_teachers` is retained without adding a
+unique index on `class_roomsid`. Class creation inserts exactly one Teacher
+membership atomically. Issuance, deletion and reporting verify that there is one
+current Teacher; ambiguous external/legacy data returns `409` rather than silently
+choosing an owner. The API has no endpoint that adds another Teacher to a class.
+No schema migration is required or applied automatically. The former `003`/`004`
+proposal was removed; do not rerun `001-auth.sql` on populated databases.
 
 ## Errors
 
@@ -210,3 +203,10 @@ and performs no mutations. The report uses `message_completed` occurrences for
 current students, starting at their current membership's joined_at, as confirmed in
 [Activity reports](ActivityReports.md).
 The frontend academic-year field remains unresolved.
+
+December 3 schema-preserving verification: 384 isolated class/runtime/API
+assertions passed against the nine-table fixture without a class-code table or
+unique owner index. The separate authentication suite passed 127 assertions, and
+22 FE class-contract tests passed. The solution built with zero warnings/errors.
+See [Class join codes](ClassJoinCodes.md) for restart, capacity and single-instance
+limits. No configured application database or Supabase database was modified.

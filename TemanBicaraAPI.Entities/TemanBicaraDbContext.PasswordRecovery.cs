@@ -8,7 +8,7 @@ public partial class TemanBicaraDbContext
 
     partial void OnModelCreatingPartial(ModelBuilder modelBuilder)
     {
-        ConfigureClassJoinCodes(modelBuilder);
+        ConfigureApprovedClassSchema(modelBuilder);
         modelBuilder.Entity<PasswordResetChallenge>(entity =>
         {
             entity.ToTable("password_reset_challenges", "public", table =>

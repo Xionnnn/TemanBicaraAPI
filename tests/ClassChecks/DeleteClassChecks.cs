@@ -10,7 +10,7 @@ using TemanBicaraAPI.Entities;
 static class DeleteClassChecks
 {
     public static async Task<int> Run(HttpClient http, TemanBicaraDbContext db, User teacher, User otherTeacher,
-        User student, User otherStudent, Action<User?> asUser, Func<Task<string>> snapshot, TimeProvider time)
+        User student, User otherStudent, Action<User?> asUser, Func<Task<string>> snapshot, TimeProvider time, ClassJoinCodeStore codes)
     {
         var assertions = 0;
         void Check(bool condition, string message)
@@ -31,10 +31,7 @@ static class DeleteClassChecks
             room.ClassRoomsStudents.Add(new() { Studentid = otherStudent.Id });
             db.ClassRooms.Add(room);
             await db.SaveChangesAsync();
-            var now = time.GetUtcNow();
-            db.ClassJoinCodes.Add(new() { ClassRoomsid = room.Id, Code = ClassJoinCodes.Generate(),
-                IssuedAt = now, ExpiresAt = now.AddMinutes(10) });
-            await db.SaveChangesAsync();
+            codes.GetOrCreate(room.Id, teacher.Id);
             db.ChangeTracker.Clear();
             return room;
         }
@@ -79,7 +76,7 @@ static class DeleteClassChecks
         Check(!await db.ClassRooms.AnyAsync(c => c.Id == target.Id), "Class remains");
         Check(!await db.ClassRoomsTeachers.AnyAsync(m => m.ClassRoomsid == target.Id), "Teacher membership remains");
         Check(!await db.ClassRoomsStudents.AnyAsync(m => m.ClassRoomsid == target.Id), "Student memberships remain");
-        Check(!await db.ClassJoinCodes.AnyAsync(c => c.ClassRoomsid == target.Id), "Join code remains after class deletion");
+        Check(!codes.GetSnapshot().Any(c => c.ClassId == target.Id), "Join code remains after class deletion");
         Check(await db.Users.CountAsync() == users && await db.Assets.CountAsync() == assets
             && await db.Sessions.CountAsync() == sessions && await db.EventLogs.CountAsync() == events,
             "Class deletion removed accounts, assets, sessions, or events");
@@ -142,12 +139,7 @@ static class DeleteClassChecks
         asUser(otherTeacher);
         await Status(HttpStatusCode.NoContent, await http.DeleteAsync($"/classes/{reassigned.Id}"), "Current owner deletion");
 
-        var repository = new DirectoryInfo(AppContext.BaseDirectory);
-        while (repository is not null && !File.Exists(Path.Combine(repository.FullName, "TemanBicaraAPI.slnx"))) repository = repository.Parent;
-        if (repository is null) throw new Exception("Migration source not found");
-        var migration = await File.ReadAllTextAsync(Path.Combine(repository.FullName, "TemanBicaraAPI.MobileAPI", "Database", "003-single-class-teacher.sql"));
         var legacy = await Room("Legacy ambiguous ownership");
-        await db.Database.ExecuteSqlRawAsync("DROP INDEX public.class_rooms_teachers_one_teacher_per_class");
         db.ClassRoomsTeachers.Add(new() { ClassRoomsid = legacy.Id, Teachersid = otherTeacher.Id });
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
@@ -155,7 +147,7 @@ static class DeleteClassChecks
         asUser(teacher);
         await Status(HttpStatusCode.Conflict, await http.PostAsJsonAsync($"/classes/{legacy.Id}/join-code", new { regenerate = true }), "Ambiguous ownership code issuance");
         await Status(HttpStatusCode.Conflict, await http.GetAsync($"/classes/{legacy.Id}/activity-summary"), "Ambiguous ownership activity report");
-        var legacyCode = await db.ClassJoinCodes.Where(c => c.ClassRoomsid == legacy.Id).Select(c => c.Code).SingleAsync();
+        var legacyCode = codes.GetSnapshot().Single(c => c.ClassId == legacy.Id).Code;
         asUser(student);
         await Status(HttpStatusCode.BadRequest, await http.PostAsJsonAsync("/me/classes/join", new { code = legacyCode }), "Ambiguous ownership join");
         asUser(teacher);
@@ -165,60 +157,9 @@ static class DeleteClassChecks
             Check((await conflict.Content.ReadFromJsonAsync<ApiError>())?.Code == "class_teacher_conflict", "Ownership conflict contract");
         }
         Check(await snapshot() == beforeLegacy, "Legacy conflict changed data");
-        await using (var connection = new NpgsqlConnection(db.Database.GetConnectionString()))
-        {
-            await connection.OpenAsync();
-            try
-            {
-                await using var command = new NpgsqlCommand(migration, connection);
-                await command.ExecuteNonQueryAsync();
-                throw new Exception("Migration chose an owner for conflicting data");
-            }
-            catch (PostgresException error) when (error.SqlState == "23505")
-            {
-                await using var command = new NpgsqlCommand("ROLLBACK", connection);
-                await command.ExecuteNonQueryAsync();
-                Check(await snapshot() == beforeLegacy, "Rejected migration changed existing data");
-            }
-        }
         await db.ClassRoomsTeachers.Where(m => m.ClassRoomsid == legacy.Id && m.Teachersid == otherTeacher.Id).ExecuteDeleteAsync();
-        var beforeMigration = await snapshot();
-        await db.Database.ExecuteSqlRawAsync(migration);
-        await db.Database.ExecuteSqlRawAsync(migration);
-        Check(await snapshot() == beforeMigration, "Ownership migration changed existing data");
-        db.ClassRoomsTeachers.Add(new() { ClassRoomsid = legacy.Id, Teachersid = otherTeacher.Id });
-        try { await db.SaveChangesAsync(); throw new Exception("Migrated schema allows multiple teachers"); }
-        catch (DbUpdateException error) when (error.InnerException is PostgresException
-            { SqlState: "23505", ConstraintName: "class_rooms_teachers_one_teacher_per_class" })
-        {
-            Check(true, "Migrated schema enforces single ownership");
-        }
-        db.ChangeTracker.Clear();
-        await db.Database.ExecuteSqlRawAsync("""
-            DROP INDEX public.class_rooms_teachers_one_teacher_per_class;
-            CREATE INDEX class_rooms_teachers_one_teacher_per_class ON public.class_rooms_teachers (teachersid);
-            """);
-        var beforeWrongIndex = await snapshot();
-        await using (var connection = new NpgsqlConnection(db.Database.GetConnectionString()))
-        {
-            await connection.OpenAsync();
-            try
-            {
-                await using var command = new NpgsqlCommand(migration, connection);
-                await command.ExecuteNonQueryAsync();
-                throw new Exception("Migration accepted an incorrectly defined ownership index");
-            }
-            catch (PostgresException error) when (error.SqlState == "P0001")
-            {
-                await using var command = new NpgsqlCommand("ROLLBACK", connection);
-                await command.ExecuteNonQueryAsync();
-                Check(await snapshot() == beforeWrongIndex, "Index validation changed stored data");
-            }
-        }
-        await db.Database.ExecuteSqlRawAsync("DROP INDEX public.class_rooms_teachers_one_teacher_per_class");
-        await db.Database.ExecuteSqlRawAsync(migration);
         await Status(HttpStatusCode.NoContent, await http.DeleteAsync($"/classes/{legacy.Id}"), "Deletion after explicit fixture ownership resolution");
-        Console.WriteLine($"PASS: DELETE /classes/{{classId}} and ownership migration ({assertions} assertions).");
+        Console.WriteLine($"PASS: DELETE /classes/{{classId}} and schema-compatible ownership ({assertions} assertions).");
         return assertions;
     }
 }
