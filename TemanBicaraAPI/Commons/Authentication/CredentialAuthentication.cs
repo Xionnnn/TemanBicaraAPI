@@ -10,7 +10,7 @@ public sealed class CredentialAuthentication(TemanBicaraDbContext db, Credential
     {
         var ticket = credentials.Read(value);
         var user = await db.Accounts(ticket.UserId).SingleOrDefaultAsync(ct);
-        if (user is null || user.VerifiedAt is null || user.AuthVersion != ticket.Version ||
+        if (user is null || user.AuthVersion != ticket.Version ||
             ticket.PasswordStamp != CredentialProtector.PasswordStamp(user.PasswordHash))
             throw new AuthProblem(401, new("invalid_credential", "Silakan masuk kembali untuk mengakses layanan online."));
         return (user, ticket);

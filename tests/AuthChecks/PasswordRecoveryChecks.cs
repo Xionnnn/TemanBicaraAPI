@@ -37,7 +37,7 @@ static class PasswordRecoveryChecks
         const string oldPassword = "original recovery password";
         const string newPassword = "replacement recovery password";
         var registration = await service.Register(new("recovery_user", oldPassword, oldPassword, "recovery@example.test", "Student"), default);
-        await service.Verify(new(registration.VerificationTicket, email.LastCode!), default);
+        Check((await service.Authenticate(registration.Credential, default)).User.Username == "recovery_user", "Registration requires email verification");
         var oldLogin = await service.Login(new("recovery_user", oldPassword), default);
         var accountId = oldLogin.Account.Id;
         var lastCode = email.LastCode;

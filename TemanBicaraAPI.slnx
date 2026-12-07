@@ -5,5 +5,7 @@
   <Project Path="TemanBicaraAPI/TemanBicaraAPI.csproj" />
   <Folder Name="/tests/">
     <Project Path="tests/AuthChecks/AuthChecks.csproj" />
+    <Project Path="tests/ClassChecks/ClassChecks.csproj" />
+    <Project Path="tests/UuidMigrationChecks/UuidMigrationChecks.csproj" />
   </Folder>
 </Solution>

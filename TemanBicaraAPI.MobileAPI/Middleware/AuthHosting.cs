@@ -10,11 +10,17 @@ public static class AuthHosting
     public static void UseAuthErrors(this WebApplication app) => app.UseExceptionHandler(handler => handler.Run(async context =>
     {
         var exception = context.Features.Get<IExceptionHandlerFeature>()?.Error;
-        if (exception is AuthProblem problem)
+        if (exception is ApiProblem problem)
         {
             context.Response.StatusCode = problem.Status;
             if (problem.Error.ResendAfter is { } wait) context.Response.Headers.RetryAfter = wait.ToString();
             await context.Response.WriteAsJsonAsync(problem.Error);
+            return;
+        }
+        if (exception is BadHttpRequestException { StatusCode: StatusCodes.Status413PayloadTooLarge })
+        {
+            context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+            await context.Response.WriteAsJsonAsync(new ApiError("payload_too_large", "Ukuran data yang dikirim melebihi batas layanan."));
             return;
         }
         if (exception is ValidationException validation)

@@ -1,3 +1,4 @@
+using TemanBicaraAPI.Commons.Classes;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Configuration;
@@ -103,12 +104,15 @@ async Task Reject(int status, Func<Task> action) {
 
 foreach (var role in new[] { "Teacher", "Student" })
 {
-    var response = await service.Register(new(role, password, password, role + "@example.test", role), default);
+    var registration = await service.Register(new(role, password, password, role + "@example.test", role), default);
     var account = repository.ByName(role)!;
+    Check((await service.Authenticate(registration.Credential, default)).User.Id == account.Id, "Registration credential was rejected");
+    Check(account.VerifiedAt is null, "Registration falsely marked an unverified email as verified");
+    var response = await service.Resend(protector.IssueVerification(account.Id), default);
     Check(account.PasswordHash != password, "Password stored in plaintext");
     Check(hasher.VerifyHashedPassword(account, account.PasswordHash, password) != PasswordVerificationResult.Failed, "Password hash invalid");
     Check(email.LastCode?.Length == 6, "No six digit code");
-    await Reject(403, async () => { await service.Login(new(role, password), default); });
+    Check((await service.Login(new(role, password), default)).Account.Id == account.Id, "Direct login after registration failed");
     await Reject(429, async () => { await service.Resend(response.VerificationTicket, default); });
     await Reject(400, () => service.Verify(new(response.VerificationTicket, (email.LastCode == "000000" ? "000001" : "000000")), default));
     await service.Verify(new(response.VerificationTicket, email.LastCode!), default);
@@ -138,7 +142,7 @@ await Reject(401, async () => { await service.Login(new("Teacher", "incorrect"),
 await Reject(409, async () => { await service.Register(new("TEACHER", password, password, "other@example.test", "Teacher"), default); });
 await Reject(400, async () => { await service.Register(new("other", password, "different", "other@example.test", "Student"), default); });
 
-var challenge = await service.Register(new("pending", password, password, "pending@example.test", "Student"), default);
+var challenge = await service.RegisterForVerification(new("pending", password, password, "pending@example.test", "Student"), default);
 var firstCode = email.LastCode!;
 clock.Advance(TimeSpan.FromSeconds(61));
 var replaced = await service.Resend(challenge.VerificationTicket, default);
@@ -151,12 +155,10 @@ clock.Advance(TimeSpan.FromMinutes(11));
 await Reject(400, () => service.Verify(new(fresh.VerificationTicket, email.LastCode!), default));
 clock.Advance(TimeSpan.FromMinutes(20));
 await Reject(400, async () => { await service.Resend(fresh.VerificationTicket, default); });
-AuthProblem? continuation = null;
-try { await service.Login(new("pending", password), default); } catch (AuthProblem p) { continuation = p; }
-Check(continuation?.Error.VerificationTicket is not null, "Pending login did not resume verification");
+Check((await service.Login(new("pending", password), default)).Account.Username == "pending", "Unverified email blocked login");
 email.Fail = true;
-try { await service.Register(new("mailfail", password, password, "mailfail@example.test", "Student"), default); throw new Exception("SMTP failure was hidden"); }
-catch (AuthProblem p) { Check(p.Status == 503 && p.Error.VerificationTicket is not null, "SMTP failure lost verification continuation"); }
+var mailIndependent = await service.Register(new("mailfail", password, password, "mailfail@example.test", "Student"), default);
+Check((await service.Authenticate(mailIndependent.Credential, default)).User.Username == "mailfail", "Registration depends on SMTP");
 email.Fail = false;
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
 builder.Logging.ClearProviders();
@@ -182,11 +184,13 @@ await using (var app = builder.Build())
     var malformed = await http.PostAsync("/auth/login", new StringContent("{", Encoding.UTF8, "application/json"));
     Check(malformed.StatusCode == HttpStatusCode.BadRequest, "Malformed JSON was accepted");
     var signup = await http.PostAsJsonAsync("/auth/register", new RegisterRequest("http_student", password, password, "http@example.test", "Student"));
-    Check(signup.StatusCode == HttpStatusCode.Accepted, "HTTP registration failed");
-    var pending = (await signup.Content.ReadFromJsonAsync<VerificationResponse>())!;
+    Check(signup.StatusCode == HttpStatusCode.Created, "HTTP registration failed");
+    var pending = (await signup.Content.ReadFromJsonAsync<LoginResponse>())!;
+    http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", pending.Credential);
+    Check((await http.GetAsync("/auth/me")).StatusCode == HttpStatusCode.OK, "Registration credential could not access the API");
+    http.DefaultRequestHeaders.Authorization = null;
     var loginPending = await http.PostAsJsonAsync("/auth/login", new LoginRequest("http_student", password));
-    Check(loginPending.StatusCode == HttpStatusCode.Forbidden, "Unverified HTTP login allowed");
-    Check((await http.PostAsJsonAsync("/auth/verify-email", new VerifyRequest(pending.VerificationTicket, email.LastCode!))).StatusCode == HttpStatusCode.NoContent, "HTTP verification failed");
+    Check(loginPending.StatusCode == HttpStatusCode.OK, "Direct HTTP login after registration failed");
     var loginHttp = await http.PostAsJsonAsync("/auth/login", new LoginRequest("http_student", password));
     Check(loginHttp.StatusCode == HttpStatusCode.OK, "HTTP login failed");
     var signedIn = (await loginHttp.Content.ReadFromJsonAsync<LoginResponse>())!;
@@ -263,7 +267,7 @@ using (var smtpTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
     finally { listener.Stop(); }
 }
 
-var concurrencyAccount = await service.Register(new("race_user", password, password, "race@example.test", "Student"), default);
+var concurrencyAccount = await service.RegisterForVerification(new("race_user", password, password, "race@example.test", "Student"), default);
 var raceCode = email.LastCode!;
 async Task<bool> TryVerify(string ticketValue, string codeValue)
 {
@@ -294,7 +298,7 @@ var legacyCredential = DataProtectionProvider.Create(new DirectoryInfo(keyRing))
 Check((await service.Authenticate(legacyCredential, default)).User.Id == raceUser.Id,
     "Pre-migration credential payload was rejected");
 
-var attemptChallenge = await service.Register(new("attempt_race", password, password, "attempt@example.test", "Student"), default);
+var attemptChallenge = await service.RegisterForVerification(new("attempt_race", password, password, "attempt@example.test", "Student"), default);
 var attemptCode = email.LastCode!;
 var wrongCode = attemptCode == "000000" ? "000001" : "000000";
 var attempts = await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => TryVerify(attemptChallenge.VerificationTicket, wrongCode)));
@@ -313,7 +317,7 @@ Check(resendRace.Count(result => result) == 1, "Concurrent resend bypassed coold
 Check(await db.Users.Where(u => u.UserName == "attempt_race").Select(u => u.VerificationAttempts).SingleAsync() == 0,
     "Resend did not reset failed attempts");
 
-var lockChallenge = await service.Register(new("lock_race", password, password, "lock@example.test", "Student"), default);
+var lockChallenge = await service.RegisterForVerification(new("lock_race", password, password, "lock@example.test", "Student"), default);
 var lockCode = email.LastCode!;
 clock.Advance(TimeSpan.FromSeconds(61));
 var verificationTask = TryVerify(lockChallenge.VerificationTicket, lockCode);
@@ -376,6 +380,7 @@ static class TestServices
         services.AddSingleton<IVerificationEmail>(email);
         services.AddSingleton(config);
         services.AddSingleton(clock);
+        services.AddSingleton<ClassJoinCodeStore>();
         services.AddScoped<CredentialAuthentication>();
         services.AddScoped<VerificationCodes>();
         services.AddScoped<PasswordRecovery>();
@@ -410,7 +415,12 @@ sealed class HandlerClient : IAsyncDisposable
         await using var scope = provider.CreateAsyncScope();
         await scope.ServiceProvider.GetRequiredService<IMediator>().Send(request, ct);
     }
-    public Task<VerificationResponse> Register(RegisterRequest request, CancellationToken ct) => Send(request, ct);
+    public Task<LoginResponse> Register(RegisterRequest request, CancellationToken ct) => Send(request, ct);
+    public async Task<VerificationResponse> RegisterForVerification(RegisterRequest request, CancellationToken ct)
+    {
+        var session = await Register(request, ct);
+        return await Resend(provider.GetRequiredService<CredentialProtector>().IssueVerification(session.Account.Id), ct);
+    }
     public Task<LoginResponse> Login(LoginRequest request, CancellationToken ct) => Send(request, ct);
     public async Task Verify(VerifyRequest request, CancellationToken ct)
     {

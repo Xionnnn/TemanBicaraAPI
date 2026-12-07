@@ -5,7 +5,7 @@ namespace TemanBicaraAPI.Entities;
 
 public partial class EventLog
 {
-    public long Id { get; set; }
+    public Guid Id { get; set; }
 
     public string EventType { get; set; } = null!;
 
@@ -15,7 +15,7 @@ public partial class EventLog
 
     public DateTime? UpdatedAt { get; set; }
 
-    public long Sessionsid { get; set; }
+    public Guid Sessionsid { get; set; }
 
     public DateTime ReceivedAt { get; set; }
 
