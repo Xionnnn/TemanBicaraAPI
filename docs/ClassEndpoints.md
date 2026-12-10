@@ -39,8 +39,11 @@ then class ID. An account without classes receives `[]`.
 Response shape, with illustrative values:
 
 ```json
-[{ "id": 42, "className": "Kelas A", "studentCount": 2 }]
+[{ "id": 42, "className": "Kelas A", "studentCount": 2, "createdAt": "2026-12-10T03:00:00Z" }]
 ```
+
+`createdAt` is the class's `class_rooms.created_at`, serialized as UTC. The mobile
+class lists use its year as the creation year, including after a student joins.
 
 Class IDs are the existing server `long` IDs. Student counts reflect current
 membership. There is no academic-year field in the existing schema; this API

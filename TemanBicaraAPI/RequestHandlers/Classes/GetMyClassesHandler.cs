@@ -17,8 +17,12 @@ public sealed class GetMyClassesHandler(TemanBicaraDbContext db)
         classes = role == "Teacher"
             ? classes.Where(room => room.ClassRoomsTeachers.Any(member => member.Teachersid == request.UserId))
             : classes.Where(room => room.ClassRoomsStudents.Any(member => member.Studentid == request.UserId));
-        return await classes.OrderBy(room => room.ClassName).ThenBy(room => room.Id)
-            .Select(room => new ClassSummaryDto(room.Id, room.ClassName, room.ClassRoomsStudents.Count))
+        var summaries = await classes.OrderBy(room => room.ClassName).ThenBy(room => room.Id)
+            .Select(room => new ClassSummaryDto(room.Id, room.ClassName, room.ClassRoomsStudents.Count, room.CreatedAt))
             .ToListAsync(ct);
+        return summaries.Select(summary => summary with
+        {
+            CreatedAt = DateTime.SpecifyKind(summary.CreatedAt, DateTimeKind.Utc)
+        }).ToArray();
     }
 }

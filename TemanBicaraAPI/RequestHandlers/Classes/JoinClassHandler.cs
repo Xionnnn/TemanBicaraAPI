@@ -46,7 +46,7 @@ public sealed class JoinClassHandler(TemanBicaraDbContext db, TimeProvider time,
             """, ct);
         var count = await db.ClassRoomsStudents.CountAsync(member => member.ClassRoomsid == classId, ct);
         await transaction.CommitAsync(ct);
-        return new(classId, rooms[0].ClassName, count);
+        return new(classId, rooms[0].ClassName, count, DateTime.SpecifyKind(rooms[0].CreatedAt, DateTimeKind.Utc));
     }
 
     private static ApiProblem InvalidCode() =>

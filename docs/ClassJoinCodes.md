@@ -57,7 +57,7 @@ Requires an authenticated Student and an `application/json` body:
 Success is `200 OK` with the existing class-summary shape, for example:
 
 ```json
-{ "id": 42, "className": "Kelas A", "studentCount": 2 }
+{ "id": 42, "className": "Kelas A", "studentCount": 2, "createdAt": "2026-12-10T03:00:00Z" }
 ```
 
 The server chooses the student UUID from the bearer identity. It trims surrounding
