@@ -23,6 +23,6 @@ public sealed class CreateClassHandler(TemanBicaraDbContext db)
         {
             throw new ApiProblem(409, new("class_name_exists", "Nama kelas sudah digunakan."));
         }
-        return new ClassSummaryDto(room.Id, room.ClassName, 0);
+        return new ClassSummaryDto(room.Id, room.ClassName, 0, DateTime.SpecifyKind(room.CreatedAt, DateTimeKind.Utc));
     }
 }
