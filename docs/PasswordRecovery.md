@@ -20,10 +20,33 @@ response email is masked. Unknown emails return 404 `email_not_found`, as explic
 requested for this application; this discloses whether an email is registered.
 
 Other errors include 400 `invalid_input`, `password_mismatch`, `invalid_reset_code`,
-or `reset_expired`; 429 `resend_wait` or `rate_limited`; and 503
-`email_delivery_failed`. A cooldown or SMTP failure can include `recoveryTicket`,
-`email`, and `resendAfter` so the app can continue and retry without registering
-another account. An SMTP failure does not mean a code was delivered.
+or `reset_expired`; and 429 `resend_wait` or `rate_limited`. A `resend_wait`
+response includes the account's current `recoveryTicket`, `email`, and
+`resendAfter`. The app must replace any stored ticket with it, because an earlier
+response may have been lost after the server issued a new code.
+
+## Email delivery
+
+Updated December 19, 2026. `forgot-password` no longer sends SMTP inside the HTTP
+request. After the new challenge commits, the code is put on a bounded in-memory
+queue (`EmailDeliveryQueue`, 256 entries) and the endpoint returns 202 with the new
+ticket at once. `EmailDeliveryWorker`, a hosted `BackgroundService`, sends each
+queued email from its own DI scope with the host's stopping token and a 60-second
+limit, never the request's cancellation token.
+
+This fixes a ticket/code mismatch: previously a slow SMTP relay could make the app
+time out while the server had already rotated the ticket, so the user received a
+code for a ticket the app never saw and every verification failed. A client
+timeout or disconnect could also cancel the send after the rotation.
+
+The 503 `email_delivery_failed` recovery response is removed. A delivery failure,
+a timeout, or a full queue is logged as a warning (exception type and SMTP status
+only, never the recipient or code) and does not fail the request. A 202 therefore
+means the code was issued, not that it was delivered. If no email arrives, the user
+resends after the 60-second cooldown. Queued emails are lost if the API stops before
+sending them. Registration verification email (`VerificationCodes`) is unchanged and
+still sends inside its request. Its ticket identifies the account rather than one
+code, so a slow send there does not leave the app holding a stale ticket.
 
 ## Persistence and concurrency
 
@@ -83,7 +106,12 @@ handlers and HTTP endpoint tests. It uses only the guarded, disposable local
 unknown emails, normalization, hashed secrets, cooldown, expiry, five attempts,
 resend replacement, new service instances, concurrent verification/resend/reset,
 SMTP failure continuation, registration isolation, and old-password/credential
-rejection after a successful reset.
+rejection after a successful reset. Since December 19, 2026 it also covers: the
+endpoint returning before a slow SMTP send finishes, a cancelled request not
+aborting the queued send, `resend_wait` returning the current ticket, and
+verify, grant expiry, resend, then verification with the new code while the old
+code, ticket and grant are rejected. Handler and HTTP tests wait for the queued
+email before reading the captured code.
 
 The SMTP boundary uses the existing capture fake; the MailKit implementation is
 also exercised against the suite's loopback SMTP server. No recovery email is

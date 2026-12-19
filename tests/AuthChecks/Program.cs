@@ -20,6 +20,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using System.Net;
 using System.Net.Http.Headers;
@@ -206,9 +207,11 @@ await using (var app = builder.Build())
     var unknownRecovery = await http.PostAsJsonAsync("/auth/forgot-password", new ForgotPasswordRequest("missing@example.test"));
     Check(unknownRecovery.StatusCode == HttpStatusCode.NotFound &&
         (await unknownRecovery.Content.ReadAsStringAsync()).Contains("email_not_found"), "Unknown recovery email contract changed");
+    var recoveryAttempts = email.Attempts;
     var recoveryRequest = await http.PostAsJsonAsync("/auth/forgot-password", new ForgotPasswordRequest("http@example.test"));
     Check(recoveryRequest.StatusCode == HttpStatusCode.Accepted, "HTTP recovery request failed");
     var recoveryResponse = (await recoveryRequest.Content.ReadFromJsonAsync<PasswordRecoveryResponse>())!;
+    await email.WaitForAttempts(recoveryAttempts + 1);
     var recoveryVerified = await http.PostAsJsonAsync("/auth/verify-password-reset",
         new VerifyPasswordResetRequest(recoveryResponse.RecoveryTicket, email.LastCode!));
     Check(recoveryVerified.StatusCode == HttpStatusCode.OK, "HTTP recovery verification failed");
@@ -346,12 +349,33 @@ sealed class TestClock : TimeProvider
 }
 sealed class CapturedEmail : IVerificationEmail
 {
-    public string? LastCode;
-    public bool Fail;
+    private int attempts;
+    public volatile string? LastCode;
+    public volatile bool Fail;
+    /// <summary>When set, delivery waits for it, simulating a slow SMTP relay.</summary>
+    public volatile TaskCompletionSource? Gate;
+    /// <summary>Delivery attempts, successful or not; queued recovery emails are awaited through this.</summary>
+    public int Attempts => Volatile.Read(ref attempts);
     public Task SendPasswordReset(string email, string code, CancellationToken ct) => Send(email, code, ct);
-    public Task Send(string email, string code, CancellationToken ct) {
-        if (Fail) throw new IOException("Simulated SMTP failure");
-        LastCode = code; return Task.CompletedTask;
+    public async Task Send(string email, string code, CancellationToken ct)
+    {
+        try
+        {
+            if (Gate is { } gate) await gate.Task.WaitAsync(ct);
+            ct.ThrowIfCancellationRequested();
+            if (Fail) throw new IOException("Simulated SMTP failure");
+            LastCode = code;
+        }
+        finally { Interlocked.Increment(ref attempts); }
+    }
+    public async Task WaitForAttempts(int count)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (Attempts < count)
+        {
+            if (DateTime.UtcNow > deadline) throw new TimeoutException("Queued email was not processed.");
+            await Task.Delay(5);
+        }
     }
 }
 
@@ -378,6 +402,8 @@ static class TestServices
         services.AddSingleton(hasher);
         services.AddSingleton(protector);
         services.AddSingleton<IVerificationEmail>(email);
+        services.AddSingleton<EmailDeliveryQueue>();
+        services.AddHostedService<EmailDeliveryWorker>();
         services.AddSingleton(config);
         services.AddSingleton(clock);
         services.AddSingleton<ClassJoinCodeStore>();
@@ -396,6 +422,8 @@ sealed class HandlerClient : IAsyncDisposable
 {
     private readonly ServiceProvider provider;
     private readonly IMediator mediator;
+    private readonly CapturedEmail email;
+    private readonly IHostedService[] hosted;
     public HandlerClient(TemanBicaraDbContext db, IPasswordHasher<UserAccount> hasher, CredentialProtector protector,
         CapturedEmail email, IConfiguration config, TimeProvider clock)
     {
@@ -403,8 +431,16 @@ sealed class HandlerClient : IAsyncDisposable
         TestServices.Add(services, db, hasher, protector, email, config, clock);
         provider = services.BuildServiceProvider();
         mediator = provider.GetRequiredService<IMediator>();
+        this.email = email;
+        // No generic host here: start the email worker the way the web host would.
+        hosted = provider.GetServices<IHostedService>().ToArray();
+        foreach (var service in hosted) service.StartAsync(default).GetAwaiter().GetResult();
     }
-    public ValueTask DisposeAsync() => provider.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        foreach (var service in Enumerable.Reverse(hosted)) await service.StopAsync(default);
+        await provider.DisposeAsync();
+    }
     private async Task<T> Send<T>(IRequest<T> request, CancellationToken ct)
     {
         await using var scope = provider.CreateAsyncScope();
@@ -428,7 +464,16 @@ sealed class HandlerClient : IAsyncDisposable
         await scope.ServiceProvider.GetRequiredService<IMediator>().Send(request, ct);
     }
     public Task<VerificationResponse> Resend(string ticket, CancellationToken ct) => Send(new ResendRequest(ticket), ct);
-    public Task<PasswordRecoveryResponse> ForgotPassword(string email, CancellationToken ct = default) => Send(new ForgotPasswordRequest(email), ct);
+    /// <summary>Returns as soon as the endpoint does; the recovery email is still queued.</summary>
+    public Task<PasswordRecoveryResponse> RequestRecovery(string email, CancellationToken ct = default) => Send(new ForgotPasswordRequest(email), ct);
+    /// <summary>Requests recovery and waits until the queued email was processed, so LastCode belongs to the response.</summary>
+    public async Task<PasswordRecoveryResponse> ForgotPassword(string address, CancellationToken ct = default)
+    {
+        var before = email.Attempts;
+        var response = await RequestRecovery(address, ct);
+        await email.WaitForAttempts(before + 1);
+        return response;
+    }
     public Task<PasswordResetGrant> VerifyPasswordReset(string ticket, string code, CancellationToken ct = default) =>
         Send(new VerifyPasswordResetRequest(ticket, code), ct);
     public async Task ResetPassword(string token, string password, string confirmation, CancellationToken ct = default)

@@ -1,10 +1,8 @@
 using System.Security.Cryptography;
 using System.Text;
-using MailKit.Net.Smtp;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.Logging;
 using TemanBicaraAPI.Commons.Exceptions;
 using TemanBicaraAPI.Commons.Services;
 using TemanBicaraAPI.Contracts.RequestModels.Auth;
@@ -13,8 +11,8 @@ using TemanBicaraAPI.Entities;
 
 namespace TemanBicaraAPI.Commons.Authentication;
 
-public sealed class PasswordRecovery(TemanBicaraDbContext db, IVerificationEmail email,
-    IPasswordHasher<UserAccount> hasher, IConfiguration configuration, TimeProvider clock, ILogger<PasswordRecovery> logger)
+public sealed class PasswordRecovery(TemanBicaraDbContext db, EmailDeliveryQueue emails,
+    IPasswordHasher<UserAccount> hasher, IConfiguration configuration, TimeProvider clock)
 {
     public async Task<PasswordRecoveryResponse> Request(string emailAddress, CancellationToken ct)
     {
@@ -53,15 +51,9 @@ public sealed class PasswordRecovery(TemanBicaraDbContext db, IVerificationEmail
             response = new(challenge.Id.ToString("D"), masked, 60);
             recipient = user.Email;
         }
-        try { await email.SendPasswordReset(recipient, code, ct); }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            var smtp = ex as SmtpCommandException;
-            logger.LogWarning("Password recovery email failed. ExceptionType={ExceptionType}; SmtpStatus={SmtpStatus}; SmtpError={SmtpError}",
-                ex.GetType().Name, smtp is null ? null : (int?)smtp.StatusCode, smtp?.ErrorCode.ToString());
-            throw new AuthProblem(503, new("email_delivery_failed", "Email belum terkirim. Coba kirim ulang kode.",
-                Email: response.Email, ResendAfter: response.ResendAfter, RecoveryTicket: response.RecoveryTicket));
-        }
+        // The ticket is committed, so the response must carry it. Delivery runs in the background with the host's
+        // stopping token, not this request's token; a failure is logged and the user resends after the cooldown.
+        emails.Enqueue(new(EmailKind.PasswordReset, recipient, code));
         return response;
     }
 

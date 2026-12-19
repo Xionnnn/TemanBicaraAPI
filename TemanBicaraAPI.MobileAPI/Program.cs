@@ -37,6 +37,8 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<ClassJoinCodeStore>();
 builder.Services.AddDbContext<TemanBicaraDbContext>(options => options.UseNpgsql(connection));
 builder.Services.AddScoped<IVerificationEmail, VerificationEmail>();
+builder.Services.AddSingleton<EmailDeliveryQueue>();
+builder.Services.AddHostedService<EmailDeliveryWorker>();
 builder.Services.AddScoped<IPasswordHasher<UserAccount>, PasswordHasher<UserAccount>>();
 builder.Services.AddSingleton<CredentialProtector>();
 builder.Services.AddScoped<CredentialAuthentication>();

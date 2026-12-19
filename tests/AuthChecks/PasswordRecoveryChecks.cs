@@ -80,6 +80,18 @@ static class PasswordRecoveryChecks
         clock.Advance(TimeSpan.FromMinutes(11));
         await Reject(400, () => service.ResetPassword(grant.ResetToken, newPassword, newPassword));
 
+        // Verified -> grant expired -> resend -> the new code verifies; the old code, ticket and grant stay rejected.
+        var renewed = await service.ForgotPassword("recovery@example.test");
+        var renewedCode = email.LastCode!;
+        Check(renewed.RecoveryTicket != resent.RecoveryTicket, "Resend after an expired grant kept the old ticket");
+        if (renewedCode != code) await Reject(400, () => service.VerifyPasswordReset(renewed.RecoveryTicket, code));
+        await Reject(400, () => service.VerifyPasswordReset(resent.RecoveryTicket, code));
+        await Reject(400, () => service.VerifyPasswordReset(resent.RecoveryTicket, renewedCode));
+        var renewedGrant = await service.VerifyPasswordReset(renewed.RecoveryTicket, renewedCode);
+        Check(renewedGrant.ResetToken.Length == 64 && renewedGrant.ResetToken != grant.ResetToken, "New code did not issue a new grant");
+        await Reject(400, () => service.ResetPassword(grant.ResetToken, newPassword, newPassword));
+        clock.Advance(TimeSpan.FromSeconds(61));
+
         challenge = await service.ForgotPassword("recovery@example.test");
         code = email.LastCode!;
         clock.Advance(TimeSpan.FromMinutes(11));
@@ -132,23 +144,48 @@ static class PasswordRecoveryChecks
             .Select(user => new { user.VerificationCodeHash, user.VerificationAttempts, user.EmailVerifiedAt }).SingleAsync();
         Check(pendingBefore.Equals(pendingAfter), "Recovery changed registration verification state");
 
+        // A slow SMTP relay no longer holds the request: the new ticket returns before delivery, and cancelling
+        // the request (client timeout or disconnect) cannot abort the queued send.
+        clock.Advance(TimeSpan.FromSeconds(61));
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        email.Gate = gate;
+        try
+        {
+            var attemptsBefore = email.Attempts;
+            using var requestAborted = new CancellationTokenSource();
+            var slow = await service.RequestRecovery("recovery@example.test", requestAborted.Token).WaitAsync(TimeSpan.FromSeconds(10));
+            Check(email.Attempts == attemptsBefore, "Recovery request waited for SMTP delivery");
+            requestAborted.Cancel();
+            gate.SetResult();
+            await email.WaitForAttempts(attemptsBefore + 1);
+            grant = await service.VerifyPasswordReset(slow.RecoveryTicket, email.LastCode!);
+            Check(grant.ResetToken.Length == 64, "Queued code did not match the ticket returned to the app");
+        }
+        finally { email.Gate = null; gate.TrySetResult(); }
+
+        // SMTP failure is logged by the worker and does not fail the request. The cooldown still applies and its 429
+        // carries the current ticket, so an app that missed the last response can switch to it.
         clock.Advance(TimeSpan.FromSeconds(61));
         email.Fail = true;
+        try { challenge = await service.ForgotPassword("recovery@example.test"); }
+        finally { email.Fail = false; }
+        Check(challenge.RecoveryTicket.Length > 0 && challenge.ResendAfter == 60, "SMTP failure failed the recovery request");
         try
         {
             await service.ForgotPassword("recovery@example.test");
-            throw new Exception("Expected recovery SMTP failure");
+            throw new Exception("Expected recovery cooldown");
         }
         catch (AuthProblem problem)
         {
-            Check(problem.Status == 503 && problem.Error.RecoveryTicket is not null && problem.Error.ResendAfter == 60,
-                "SMTP failure lost the recovery continuation");
+            Check(problem.Status == 429 && problem.Error.Code == "resend_wait" &&
+                problem.Error.RecoveryTicket == challenge.RecoveryTicket && problem.Error.ResendAfter is > 0 and <= 60,
+                "Cooldown did not return the current recovery ticket");
         }
-        finally { email.Fail = false; }
-        await Reject(429, () => service.ForgotPassword("recovery@example.test"));
         clock.Advance(TimeSpan.FromSeconds(61));
-        challenge = await service.ForgotPassword("recovery@example.test");
-        Check(challenge.RecoveryTicket.Length > 0, "Recovery did not resume after SMTP failure");
+        var retried = await service.ForgotPassword("recovery@example.test");
+        Check(retried.RecoveryTicket != challenge.RecoveryTicket, "Recovery did not resume after SMTP failure");
+        grant = await service.VerifyPasswordReset(retried.RecoveryTicket, email.LastCode!);
+        Check(grant.ResetToken.Length == 64, "Recovery did not resume after SMTP failure");
         return assertions;
     }
 }
